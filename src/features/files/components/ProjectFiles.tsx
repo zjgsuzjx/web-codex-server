@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  Terminal,
   Upload,
   X,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ import Select from '../../../components/ui/Select.tsx';
 import Tooltip from '../../../components/ui/Tooltip.tsx';
 import type { FocusableElement } from '../../../types/dom.ts';
 import { fileSortOptions } from '../lib/file-navigation.ts';
+import CodeSyncDialog from './CodeSyncDialog.tsx';
 import EditorTabs from './EditorTabs.tsx';
 import FileTree, { ExplorerDivider } from './FileExplorer.tsx';
 import FileImage from './FileImage.tsx';
@@ -44,6 +46,7 @@ export interface FileBreadcrumbsProps {
 }
 export interface ProjectFilesProps {
   project: Project;
+  userId: string;
   files: FileEntry[];
   filesLoading: boolean;
   tabs: EditorTab[];
@@ -161,6 +164,7 @@ function FileBreadcrumbs({ project, path }: FileBreadcrumbsProps) {
 
 export default function ProjectFiles({
   project,
+  userId,
   files,
   filesLoading,
   tabs,
@@ -206,6 +210,7 @@ export default function ProjectFiles({
     return fileSortOptions.some((option) => option.value === saved) ? saved! : 'name-asc';
   });
   const [selectionCount, setSelectionCount] = useState(0);
+  const [codeSyncProject, setCodeSyncProject] = useState<string | null>(null);
   const [clearSelectionRequest, setClearSelectionRequest] = useState(0);
   const [selectionRequest, setSelectionRequest] = useState<ProtocolRecord | null | undefined>(null);
   const editorTabs = useRef<import('./EditorTabs.tsx').EditorTabsHandle>(undefined!);
@@ -329,6 +334,14 @@ export default function ProjectFiles({
                   下载整个项目
                 </a>
               )}
+              <button
+                type="button"
+                disabled={!project || filesLoading}
+                onClick={() => setCodeSyncProject(project.id)}
+              >
+                <Terminal size={15} />
+                下载代码同步脚本
+              </button>
               <hr />
               <button
                 type="button"
@@ -510,6 +523,18 @@ export default function ProjectFiles({
       )}
       {uploadProgress && (
         <UploadProgress progress={uploadProgress} onCancel={onCancelUpload} inline />
+      )}
+      {project && codeSyncProject === project.id && (
+        <CodeSyncDialog
+          key={project.id}
+          projectId={project.id}
+          userId={userId}
+          files={files}
+          api={api}
+          Dialog={Dialog}
+          onClose={() => setCodeSyncProject(null)}
+          onDownload={() => notify('已生成代码同步脚本')}
+        />
       )}
     </div>
   );

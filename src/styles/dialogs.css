@@ -539,6 +539,133 @@
   font-size: 12px;
   border-radius: var(--ui-radius);
 }
+.modal.code-sync-dialog {
+  width: 620px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.code-sync-dialog > header {
+  flex: none;
+}
+.code-sync-form {
+  --code-sync-padding: clamp(14px, 4vw, 24px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.code-sync-content {
+  overflow: auto;
+  padding: 20px var(--code-sync-padding) 16px;
+}
+.code-sync-form label {
+  margin: 0;
+}
+.code-sync-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.code-sync-heading span,
+.code-sync-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.code-sync-tree {
+  max-height: min(280px, 32dvh);
+  min-height: 82px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--ui-radius);
+  background: var(--ui-field);
+}
+.code-sync-tree > .field-hint {
+  margin: 8px;
+}
+.code-sync-row {
+  display: flex;
+  align-items: center;
+  min-height: 29px;
+  padding-inline-start: min(calc(var(--depth) * 14px), 35%);
+  border-radius: var(--ui-radius);
+}
+.code-sync-row:hover,
+.code-sync-row:focus-within {
+  background: var(--ui-hover);
+}
+.code-sync-row .icon-button,
+.code-sync-spacer {
+  display: grid;
+  place-items: center;
+  flex: 0 0 25px;
+  width: 25px;
+  height: 25px;
+  min-width: 0;
+  padding: 0;
+}
+.code-sync-row label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  align-self: stretch;
+  flex: 1;
+  gap: 7px;
+  min-width: 0;
+  padding-inline-end: 8px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.code-sync-row label :is(input, svg) {
+  flex: none;
+}
+.code-sync-row input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.code-sync-row label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.code-sync-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.code-sync-fields label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+}
+.code-sync-fields input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  font-size: 13px;
+}
+.code-sync-hint {
+  margin-top: 10px;
+}
+.code-sync-form .code-sync-error {
+  flex: none;
+  max-height: 64px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 0 var(--code-sync-padding) 10px;
+}
+.code-sync-form .action-footer {
+  flex: none;
+  margin: 0;
+  padding: 12px var(--code-sync-padding) 16px;
+}
 .field-hint {
   font-size: 12px;
   color: var(--muted);
