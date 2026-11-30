@@ -37,7 +37,16 @@ function validRelativePath(path: string) {
   return path.split('/').every(validWindowsName);
 }
 
-export function readCodeSyncConfig(key: string): CodeSyncConfig {
+function rootFolder(path: string) {
+  return path.split('/', 1)[0];
+}
+
+function hasSingleRoot(paths: string[], roots: ReadonlySet<string>) {
+  const root = paths.length && rootFolder(paths[0]);
+  return !!root && roots.has(root) && paths.every((path) => rootFolder(path) === root);
+}
+
+export function readCodeSyncConfig(key: string, roots: ReadonlySet<string>): CodeSyncConfig {
   const defaults = defaultCodeSyncConfig();
   try {
     const saved = JSON.parse(localStorage.getItem(key) || 'null');
@@ -50,7 +59,7 @@ export function readCodeSyncConfig(key: string): CodeSyncConfig {
       typeof saved.archive === 'string' &&
       typeof saved.sevenZip === 'string'
     )
-      return { ...defaults, ...saved };
+      return { ...saved, paths: hasSingleRoot(saved.paths, roots) ? saved.paths : [] };
   } catch {
     // The dialog can still open when storage is unavailable or corrupt.
   }
@@ -69,7 +78,8 @@ export function toggleCodeSyncPath(
   path: string,
   children: ReadonlyMap<string, readonly FileEntry[]>,
 ) {
-  const next = new Set(paths);
+  const root = rootFolder(path);
+  const next = new Set(paths.filter((previous) => rootFolder(previous) === root));
   const selected = selectedAncestor(next, path);
   if (selected) {
     next.delete(selected);
@@ -88,15 +98,19 @@ export function toggleCodeSyncPath(
   return [...next];
 }
 
-export function normalizeCodeSyncConfig(config: CodeSyncConfig): CodeSyncConfig {
+export function normalizeCodeSyncConfig(
+  config: CodeSyncConfig,
+  roots: ReadonlySet<string>,
+): CodeSyncConfig {
   const source = config.source.trim();
   const output = config.output.trim();
   const name = config.archive.trim();
   const sevenZip = config.sevenZip.trim();
-  if (!config.paths.length) throw new Error('请勾选要打包的文件或文件夹。');
   const invalid = config.paths.find((path) => !validRelativePath(path));
-  if (invalid) throw new Error(`此项目路径无法在 Windows 上使用：${invalid}`);
-  if (!validWindowsPath(source)) throw new Error('请输入 Windows 本地项目根目录的完整路径。');
+  if (invalid !== undefined) throw new Error(`此项目路径无法在 Windows 上使用：${invalid}`);
+  if (!hasSingleRoot(config.paths, roots)) throw new Error('请选择一个一级文件夹作为打包范围。');
+  if (!validWindowsPath(source))
+    throw new Error('请输入所选一级文件夹在 Windows 上的上一级目录的完整路径。');
   if (output && !validWindowsPath(output)) throw new Error('请输入输出目录的完整路径。');
   if (!validWindowsName(name)) throw new Error('请输入有效的压缩包文件名。');
   if (sevenZip && (!validWindowsPath(sevenZip) || !sevenZip.toLowerCase().endsWith('.exe')))

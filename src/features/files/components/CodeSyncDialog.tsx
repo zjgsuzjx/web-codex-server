@@ -35,7 +35,16 @@ export default function CodeSyncDialog({
   onDownload,
 }: CodeSyncDialogProps) {
   const key = `workspace:code-sync:${userId}:${projectId}`;
-  const [config, setConfig] = useState(() => readCodeSyncConfig(key));
+  const roots = useMemo(
+    () =>
+      new Set(
+        files
+          .filter(({ path, type }) => type === 'directory' && !parentPath(path))
+          .map(({ path }) => path),
+      ),
+    [files],
+  );
+  const [config, setConfig] = useState(() => readCodeSyncConfig(key, roots));
   const [expanded, setExpanded] = useState(new Set<string>());
   const [loaded, setLoaded] = useState(new Map<string, FileEntry[]>());
   const [loading, setLoading] = useState(new Set<string>());
@@ -57,13 +66,14 @@ export default function CodeSyncDialog({
     const result = new Map<string, FileEntry[]>();
     for (const entry of byPath.values()) {
       const parent = parentPath(entry.path);
+      if (!parent && !roots.has(entry.path)) continue;
       const siblings = result.get(parent);
       if (siblings) siblings.push(entry);
       else result.set(parent, [entry]);
     }
     for (const entries of result.values()) entries.sort(compareFileEntries('name-asc'));
     return result;
-  }, [files, loaded]);
+  }, [files, loaded, roots]);
 
   const selected = useMemo(() => new Set(config.paths), [config.paths]);
   const partial = useMemo(() => {
@@ -191,7 +201,7 @@ export default function CodeSyncDialog({
   function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     try {
-      const normalized = normalizeCodeSyncConfig(config);
+      const normalized = normalizeCodeSyncConfig(config, roots);
       const script = createCodeSyncScript(normalized);
       try {
         localStorage.setItem(key, JSON.stringify(normalized));
@@ -214,7 +224,7 @@ export default function CodeSyncDialog({
   }
 
   const fields = [
-    { key: 'source', label: '本地项目根目录', placeholder: 'D:\\Projects\\MyProject' },
+    { key: 'source', label: '本地根文件夹的上一级目录', placeholder: 'D:\\Projects' },
     { key: 'output', label: '输出目录', placeholder: '默认与脚本同目录' },
     { key: 'archive', label: '压缩包名称', placeholder: 'code-sync.7z' },
     { key: 'sevenZip', label: '7-Zip 程序路径', placeholder: '默认自动查找 7z.exe' },
@@ -223,7 +233,7 @@ export default function CodeSyncDialog({
   return (
     <Dialog
       title="下载代码同步脚本"
-      subtitle="在 Windows 上运行 .cmd，按项目目录结构打包为 7z（最高压缩等级）。"
+      subtitle="只选一个一级文件夹作为压缩包根目录，可在其中勾选文件和子文件夹。"
       icon={Download}
       className="code-sync-dialog"
       onClose={onClose}
@@ -236,7 +246,7 @@ export default function CodeSyncDialog({
               <span aria-live="polite">已选 {selected.size} 项</span>
             </div>
             <div className="code-sync-tree">
-              {children.has('') ? renderRows() : <p className="field-hint">项目中没有文件。</p>}
+              {roots.size ? renderRows() : <p className="field-hint">项目中没有一级文件夹。</p>}
             </div>
             {treeError && (
               <p role="alert" className="action-error">
@@ -262,7 +272,9 @@ export default function CodeSyncDialog({
               </label>
             ))}
           </div>
-          <p className="code-sync-hint">执行电脑需要安装 7-Zip。输出目录请放在所选文件夹之外。</p>
+          <p className="code-sync-hint">
+            脚本使用 7-Zip 的最高压缩等级。输出目录请放在所选文件夹之外。
+          </p>
         </div>
         {error && (
           <p role="alert" className="action-error code-sync-error">
