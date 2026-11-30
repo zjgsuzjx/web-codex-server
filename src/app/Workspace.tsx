@@ -2210,6 +2210,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                       onFocused={finishQuickFocus}
                       onQuickOpen={showQuickOpen}
                       project={project!}
+                      userId={user.id}
                       files={files}
                       filesLoading={filesLoading}
                       tabs={tabs}
