@@ -1,6 +1,8 @@
 import Editor, { loader } from '@monaco-editor/react';
 import { ClipboardPaste, Copy, Redo2, Save, Scissors, TextSelect, Undo2 } from 'lucide-react';
+import 'monaco-editor/esm/vs/base/browser/ui/codicons/codiconStyles';
 import 'monaco-editor/esm/vs/basic-languages/monaco.contribution';
+import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
@@ -11,7 +13,16 @@ import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
 import 'monaco-editor/esm/vs/language/json/monaco.contribution';
 import 'monaco-editor/esm/vs/language/typescript/monaco.contribution';
 import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type { Ref } from 'react';
 import type { Theme } from '../../../../shared/contracts/domain.ts';
 import type { AppError } from '../../../../shared/contracts/errors.ts';
 import type { ProtocolCallback, ProtocolRecord } from '../../../../shared/contracts/protocol.ts';
@@ -21,7 +32,10 @@ import useLongPress from '../../../hooks/useLongPress.ts';
 import { codeFontFamily } from '../../../lib/typography.ts';
 import { appearanceColors } from '../../appearance/lib/appearance-runtime.ts';
 import { editorLanguage } from '../lib/editor-language.ts';
+type FindInFile = (() => void) | null;
+
 export interface CodeEditorProps {
+  ref?: Ref<FindInFile>;
   file: string;
   content: string | undefined;
   dirty?: boolean;
@@ -60,6 +74,7 @@ for (const defaults of [
 ])
   defaults.setOptions({ validate: false });
 export default memo(function CodeEditor({
+  ref,
   file,
   content,
   dirty = false,
@@ -86,6 +101,14 @@ export default memo(function CodeEditor({
   }, []);
   const editorRef = useRef<import('monaco-editor').editor.IStandaloneCodeEditor>(undefined!),
     [menu, setMenu] = useState<ProtocolRecord | null | undefined>(null);
+  const [mountedEditor, setMountedEditor] = useState<monaco.editor.IStandaloneCodeEditor | null>(
+    null,
+  );
+  useImperativeHandle<FindInFile, FindInFile>(
+    ref,
+    () => mountedEditor && (() => mountedEditor.trigger('file-toolbar', 'actions.find', null)),
+    [mountedEditor],
+  );
   const focusRequest = useRef(focusRequested);
   focusRequest.current = focusRequested;
   function focusWhenReady() {
@@ -344,13 +367,19 @@ export default memo(function CodeEditor({
       <div
         className="code-editor-surface"
         {...longPress}
+        onPointerDownCapture={(event) => {
+          if (!(event.target as HTMLElement).closest('.find-widget'))
+            longPress.onPointerDownCapture(event);
+        }}
         onContextMenuCapture={(event) => {
+          if ((event.target as HTMLElement).closest('.find-widget')) return;
           event.preventDefault();
           event.stopPropagation();
           openMenu({ x: event.clientX, y: event.clientY });
         }}
         onKeyDownCapture={(event) => {
           if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+          if ((event.target as HTMLElement).closest('.find-widget')) return;
           event.preventDefault();
           event.stopPropagation();
           const editor = editorRef.current,
@@ -373,6 +402,7 @@ export default memo(function CodeEditor({
           loading={<LoadingPlaceholder label="正在准备编辑器…" variant="code" rows={9} />}
           onMount={(editor) => {
             editorRef.current = editor;
+            setMountedEditor(editor);
             requestAnimationFrame(focusWhenReady);
             updateTheme();
             editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () =>

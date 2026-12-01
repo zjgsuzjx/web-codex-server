@@ -717,6 +717,19 @@
 .code-editor .monaco-editor .margin-view-overlays .line-numbers {
   font-size: 12.5px;
 }
+.code-editor .monaco-editor .find-widget.narrow-find-widget {
+  /* Monaco reserves two scrollbar widths on the right of the widget. */
+  max-width: calc(100% - 16px) !important;
+}
+.code-editor .monaco-editor .find-widget.collapsed-find-widget {
+  max-width: min(170px, calc(100% - 16px)) !important;
+}
+.code-editor
+  .monaco-editor
+  .find-widget.reduced-find-widget:not(.collapsed-find-widget)
+  .matchesCount {
+  display: flex;
+}
 .editor-status {
   display: flex;
   align-items: center;

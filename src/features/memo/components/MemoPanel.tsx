@@ -58,7 +58,9 @@ export default function MemoPanel({ api, userId, open, onClose }: Props) {
     timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [status, setStatus] = useState('正在读取…'),
     [error, setError] = useState(''),
-    [loaded, setLoaded] = useState(false);
+    [loaded, setLoaded] = useState(false),
+    [loading, setLoading] = useState(true);
+  const editable = loaded && !loading;
   const [bounds, setBounds] = useState<Bounds>(() => {
     try {
       const value = JSON.parse(localStorage.getItem(`${key}:bounds`) || 'null');
@@ -129,6 +131,7 @@ export default function MemoPanel({ api, userId, open, onClose }: Props) {
   );
   const load = useCallback(
     async (preferLocal = true) => {
+      setLoading(true);
       setError('');
       try {
         const cloud = await api('/memo');
@@ -162,6 +165,8 @@ export default function MemoPanel({ api, userId, open, onClose }: Props) {
       } catch (caught) {
         setError((caught as Error).message);
         setStatus('读取失败');
+      } finally {
+        setLoading(false);
       }
     },
     [api, key, save, persist],
@@ -298,7 +303,7 @@ export default function MemoPanel({ api, userId, open, onClose }: Props) {
         <button
           aria-label="导出 Markdown"
           className="memo-icon"
-          disabled={!loaded}
+          disabled={!editable}
           onClick={() => {
             const url = URL.createObjectURL(
               new Blob([memoMarkdown(nodes.current)], { type: 'text/markdown;charset=utf-8' }),
@@ -336,7 +341,7 @@ export default function MemoPanel({ api, userId, open, onClose }: Props) {
             className="memo-icon"
             title={label}
             aria-label={label}
-            disabled={!loaded}
+            disabled={!editable}
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => format(command)}
           >
@@ -348,7 +353,7 @@ export default function MemoPanel({ api, userId, open, onClose }: Props) {
           className="memo-icon"
           title="圆圈待办列表"
           aria-label="圆圈待办列表"
-          disabled={!loaded}
+          disabled={!editable}
           onPointerDown={(e) => e.preventDefault()}
           onClick={checklist}
         >
@@ -358,7 +363,7 @@ export default function MemoPanel({ api, userId, open, onClose }: Props) {
         <select
           aria-label="字号"
           defaultValue="3"
-          disabled={!loaded}
+          disabled={!editable}
           onChange={(e) => format('fontSize', e.target.value)}
         >
           <option value="2">小号</option>
@@ -369,7 +374,7 @@ export default function MemoPanel({ api, userId, open, onClose }: Props) {
           className="memo-icon memo-format-clear"
           title="清除格式"
           aria-label="清除格式"
-          disabled={!loaded}
+          disabled={!editable}
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => format('removeFormat')}
         >
@@ -401,79 +406,93 @@ export default function MemoPanel({ api, userId, open, onClose }: Props) {
           )}
         </div>
       )}
-      <div
-        ref={editor}
-        className="memo-editor"
-        contentEditable={loaded}
-        suppressContentEditableWarning
-        role="textbox"
-        aria-label="备忘录内容"
-        aria-multiline="true"
-        data-placeholder="写下一点想法，或列出今天的待办…"
-        spellCheck="false"
-        onInput={changed}
-        onKeyUp={rememberSelection}
-        onPointerUp={rememberSelection}
-        onBlur={rememberSelection}
-        onPaste={(e) => {
-          e.preventDefault();
-          document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
-          changed();
-        }}
-        onDrop={(e) => e.preventDefault()}
-        onClick={(e) => {
-          const button = (e.target as HTMLElement).closest<HTMLElement>('.memo-task-toggle');
-          if (button) toggleTask(button);
-        }}
-        onKeyDown={(e) => {
-          const button = (e.target as HTMLElement).closest<HTMLElement>('.memo-task-toggle');
-          if (button && (e.key === ' ' || e.key === 'Enter')) {
+      <div className="memo-content">
+        {loading && (
+          <div className="memo-loading" role="status">
+            <span>正在读取备忘录…</span>
+            <div className="memo-loading-track" aria-hidden="true" />
+          </div>
+        )}
+        <div
+          ref={editor}
+          className="memo-editor"
+          contentEditable={editable}
+          suppressContentEditableWarning
+          role="textbox"
+          aria-label="备忘录内容"
+          aria-busy={loading}
+          aria-multiline="true"
+          aria-readonly={!editable}
+          data-placeholder={editable ? '写下一点想法，或列出今天的待办…' : undefined}
+          spellCheck="false"
+          onInput={changed}
+          onKeyUp={rememberSelection}
+          onPointerUp={rememberSelection}
+          onBlur={rememberSelection}
+          onPaste={(e) => {
             e.preventDefault();
-            toggleTask(button);
-            return;
-          }
-          if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
-          const range = window.getSelection()?.rangeCount
-            ? window.getSelection()!.getRangeAt(0)
-            : null;
-          const element =
-            range?.startContainer instanceof HTMLElement
-              ? range.startContainer
-              : range?.startContainer.parentElement;
-          const block = element?.closest<HTMLElement>('[data-task]');
-          if (!range || !block || !editor.current?.contains(block)) return;
-          e.preventDefault();
-          range.deleteContents();
-          const next = document.createElement('div');
-          if (block.textContent?.trim()) {
-            const tail = document.createRange();
-            tail.selectNodeContents(block);
-            tail.setStart(range.startContainer, range.startOffset);
-            next.dataset.task = '';
-            next.dataset.checked = 'false';
-            next.append(taskButton(false), tail.extractContents());
-          }
-          if (!next.textContent) next.append(document.createElement('br'));
-          block.after(next);
-          if (!block.textContent?.trim()) block.remove();
-          const caret = document.createRange();
-          caret.selectNodeContents(next);
-          if (next.firstChild instanceof HTMLButtonElement) caret.setStartAfter(next.firstChild);
-          caret.collapse(true);
-          window.getSelection()?.removeAllRanges();
-          window.getSelection()?.addRange(caret);
-          rememberSelection();
-          changed();
-        }}
-      />
+            document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+            changed();
+          }}
+          onDrop={(e) => e.preventDefault()}
+          onClick={(e) => {
+            const button = (e.target as HTMLElement).closest<HTMLElement>('.memo-task-toggle');
+            if (button) toggleTask(button);
+          }}
+          onKeyDown={(e) => {
+            const button = (e.target as HTMLElement).closest<HTMLElement>('.memo-task-toggle');
+            if (button && (e.key === ' ' || e.key === 'Enter')) {
+              e.preventDefault();
+              toggleTask(button);
+              return;
+            }
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+            const range = window.getSelection()?.rangeCount
+              ? window.getSelection()!.getRangeAt(0)
+              : null;
+            const element =
+              range?.startContainer instanceof HTMLElement
+                ? range.startContainer
+                : range?.startContainer.parentElement;
+            const block = element?.closest<HTMLElement>('[data-task]');
+            if (!range || !block || !editor.current?.contains(block)) return;
+            e.preventDefault();
+            range.deleteContents();
+            const next = document.createElement('div');
+            if (block.textContent?.trim()) {
+              const tail = document.createRange();
+              tail.selectNodeContents(block);
+              tail.setStart(range.startContainer, range.startOffset);
+              next.dataset.task = '';
+              next.dataset.checked = 'false';
+              next.append(taskButton(false), tail.extractContents());
+            }
+            if (!next.textContent) next.append(document.createElement('br'));
+            block.after(next);
+            if (!block.textContent?.trim()) block.remove();
+            const caret = document.createRange();
+            caret.selectNodeContents(next);
+            if (next.firstChild instanceof HTMLButtonElement) caret.setStartAfter(next.firstChild);
+            caret.collapse(true);
+            window.getSelection()?.removeAllRanges();
+            window.getSelection()?.addRange(caret);
+            rememberSelection();
+            changed();
+          }}
+        />
+      </div>
       <footer className="memo-footer">
         <span role="status">
-          {status.includes('正在') ? (
-            <LoaderCircle size={12} className="spin" />
-          ) : (
-            <Check size={12} />
+          {!loading && (
+            <>
+              {status.includes('正在') ? (
+                <LoaderCircle size={12} className="spin" />
+              ) : (
+                <Check size={12} />
+              )}
+              {status}
+            </>
           )}
-          {status}
         </span>
         <span>私人备忘 · Markdown 导出</span>
       </footer>

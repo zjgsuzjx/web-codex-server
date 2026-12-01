@@ -108,9 +108,56 @@
 .memo-format-clear {
   margin-left: auto;
 }
-.memo-editor {
+.memo-content {
+  position: relative;
+  display: flex;
   flex: 1;
   min-height: 0;
+}
+.memo-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.memo-loading-track {
+  width: min(128px, 60%);
+  height: 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--ui-selected);
+}
+.memo-loading-track::after {
+  content: '';
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  animation: memo-loading-slide 1.25s ease-in-out infinite;
+}
+@keyframes memo-loading-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .memo-loading-track::after {
+    animation: none;
+    transform: translateX(75%);
+  }
+}
+.memo-editor {
+  flex: 1;
+  min-width: 0;
   overflow: auto;
   padding: 20px 22px 28px;
   font: 14px/1.85 var(--font-content);
@@ -119,7 +166,10 @@
   overflow-wrap: anywhere;
   outline: none;
 }
-.memo-editor:empty::before {
+.memo-editor[aria-busy='true'] {
+  visibility: hidden;
+}
+.memo-editor[data-placeholder]:empty::before {
   content: attr(data-placeholder);
   pointer-events: none;
   color: var(--subtle);
