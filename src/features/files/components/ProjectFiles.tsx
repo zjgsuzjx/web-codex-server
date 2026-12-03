@@ -17,6 +17,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import type { IPosition } from 'monaco-editor';
 import type * as React from 'react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { ApiClient } from '../../../../shared/contracts/api.ts';
@@ -57,6 +58,8 @@ export interface ProjectFilesProps {
   uploadDisabled: boolean;
   uploadProgress: ProtocolRecord | null | undefined;
   focusFile: string | null;
+  filePosition?: IPosition;
+  highlightedTreePath?: string;
   onFocused?: ProtocolCallback;
   onQuickOpen: ProtocolCallback;
   onCancelUpload: ProtocolCallback;
@@ -175,6 +178,8 @@ export default function ProjectFiles({
   uploadDisabled,
   uploadProgress,
   focusFile,
+  filePosition,
+  highlightedTreePath,
   onFocused,
   onQuickOpen,
   onCancelUpload,
@@ -214,6 +219,8 @@ export default function ProjectFiles({
   const [clearSelectionRequest, setClearSelectionRequest] = useState(0);
   const [selectionRequest, setSelectionRequest] = useState<ProtocolRecord | null | undefined>(null);
   const editorTabs = useRef<import('./EditorTabs.tsx').EditorTabsHandle>(undefined!);
+  const [findInFile, setFindInFile] = useState<(() => void) | null>(null);
+  const registerFind = useCallback((find: (() => void) | null) => setFindInFile(() => find), []);
   const dragDepth = useRef(0),
     [dropActive, setDropActive] = useState(false);
   const resetDrop = useCallback(() => {
@@ -253,6 +260,23 @@ export default function ProjectFiles({
   return (
     <div
       className="editor-body"
+      onKeyDownCapture={(event) => {
+        if (
+          !findInFile ||
+          fileBusy ||
+          !(event.ctrlKey || event.metaKey) ||
+          event.altKey ||
+          event.shiftKey ||
+          event.key.toLowerCase() !== 'f' ||
+          event.nativeEvent.isComposing ||
+          !(event.target instanceof Element) ||
+          !event.currentTarget.contains(event.target) ||
+          event.target.closest('.monaco-editor')
+        )
+          return;
+        event.preventDefault();
+        findInFile();
+      }}
       onDragEnterCapture={(event) => {
         if (!fileDrag(event)) return;
         event.preventDefault();
@@ -386,10 +410,20 @@ export default function ProjectFiles({
             ) : (
               <FileTree
                 entries={files}
+                emptyState={
+                  !filesLoading && (
+                    <div className="files-empty">
+                      <FolderOpen size={25} />
+                      <p>项目还是空的</p>
+                      <button onClick={onUploadFiles}>上传你的第一个文件</button>
+                    </div>
+                  )
+                }
                 sort={sort}
                 showMeta={showMeta}
                 onOpen={openFile}
                 selected={selectedFile}
+                highlightedPath={highlightedTreePath}
                 selectionRequest={selectionRequest}
                 onAction={onAction}
                 onContext={onContext}
@@ -404,13 +438,6 @@ export default function ProjectFiles({
                 beforeDelete={beforeDelete}
                 notify={notify}
               />
-            )}
-            {!filesLoading && !files.length && (
-              <div className="files-empty">
-                <FolderOpen size={25} />
-                <p>项目还是空的</p>
-                <button onClick={onUploadFiles}>上传你的第一个文件</button>
-              </div>
             )}
           </>
         ) : (
@@ -430,6 +457,16 @@ export default function ProjectFiles({
           />
           {tab && (
             <div className="editor-file-actions">
+              {tab.kind !== 'image' && (
+                <IconButton
+                  title="在当前文件中查找（Ctrl+F / ⌘F）"
+                  aria-keyshortcuts="Control+F Meta+F"
+                  disabled={fileBusy || !findInFile}
+                  onClick={findInFile ?? undefined}
+                >
+                  <Search size={15} />
+                </IconButton>
+              )}
               <IconButton title="添加到对话上下文" onClick={() => onFileContext(tab.path)}>
                 <MessageSquare size={15} />
               </IconButton>
@@ -481,9 +518,11 @@ export default function ProjectFiles({
                   fallback={<LoadingPlaceholder label="正在加载编辑器…" variant="code" rows={9} />}
                 >
                   <CodeEditor
+                    ref={registerFind}
                     focusRequested={focusFile === tab.path}
                     onFocused={onFocused}
                     file={`${project.id}/${tab.path}`}
+                    filePosition={filePosition}
                     content={tab.content}
                     dirty={dirty}
                     onChange={onCodeChange}
