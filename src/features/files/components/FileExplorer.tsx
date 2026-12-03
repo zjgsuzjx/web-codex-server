@@ -34,9 +34,11 @@ import { compareFileEntries } from '../lib/file-navigation.ts';
 import { contextPaths, parentPath, selectPaths } from '../lib/file-selection.ts';
 export interface FileTreeProps {
   entries: FileEntry[];
+  emptyState?: React.ReactNode;
   sort?: string;
   showMeta?: boolean;
   selected: string | null;
+  highlightedPath?: string;
   selectionRequest: ProtocolRecord | null | undefined;
   onOpen: ProtocolCallback;
   onAction: ProtocolCallback;
@@ -152,9 +154,11 @@ export const ExplorerDivider = memo(function ExplorerDivider() {
 
 export default memo(function FileTree({
   entries,
+  emptyState,
   sort = 'name-asc',
   showMeta = false,
   selected,
+  highlightedPath,
   selectionRequest,
   onOpen,
   onAction,
@@ -173,7 +177,7 @@ export default memo(function FileTree({
   const [expanded, setExpanded] = useState(new Set<string>()),
     [selection, setSelection] = useState<Set<string>>(new Set()),
     [extra, setExtra] = useState<FileEntry[]>([]),
-    [loaded, setLoaded] = useState(new Set());
+    [loaded, setLoaded] = useState(new Set<string>());
   const [busy, setBusy] = useState(false),
     [detail, setDetail] = useState<ProtocolRecord | null | undefined>(null),
     [error, setError] = useState(''),
@@ -274,19 +278,26 @@ export default memo(function FileTree({
       (prev) => new Set([...prev].filter((path) => entries.some((entry) => entry.path === path))),
     );
   }, [entries]);
+  const revealPath = highlightedPath ?? selected;
   useEffect(() => {
-    if (!selected || tree.current?.contains(document.activeElement)) return;
+    if (!revealPath || (!highlightedPath && tree.current?.contains(document.activeElement))) return;
     const controller = new AbortController(),
       known = new Map(allEntries.map((entry) => [entry.path, entry]));
-    const parts = selected.split('/').slice(0, -1),
-      parents = parts.map((_: any, index: any) => parts.slice(0, index + 1).join('/'));
+    const parts = revealPath.split('/').slice(0, -1),
+      parents = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
+    const directories = ['', ...parents],
+      children = [...parents, revealPath];
     async function reveal() {
-      const added: any[] = [],
-        opened: any[] = [];
-      for (const path of parents) {
-        if (!known.get(path)?.lazy || loaded.has(path)) continue;
+      const added: FileEntry[] = [],
+        opened: string[] = [];
+      for (const [index, path] of directories.entries()) {
+        // Agent-created files may be newer than the tree's most recent listing.
+        const child = children[index],
+          childType = child === revealPath ? 'file' : 'directory';
+        const missing = highlightedPath && known.get(child)?.type !== childType;
+        if (!missing && (!known.get(path)?.lazy || loaded.has(path))) continue;
         const rows = await api<FileEntry[]>(
-          `/projects/${project.id}/files?path=${encodeURIComponent(path)}`,
+          `/projects/${project.id}/files${path ? `?path=${encodeURIComponent(path)}` : ''}`,
           {
             signal: controller.signal,
           },
@@ -294,26 +305,43 @@ export default memo(function FileTree({
         if (controller.signal.aborted) return;
         for (const entry of rows) known.set(entry.path, entry);
         added.push(...rows);
-        opened.push(path);
+        if (path) opened.push(path);
+        if (missing && known.get(child)?.type !== childType) {
+          notify('在资源管理器中找不到此文件', true);
+          return;
+        }
       }
-      if (controller.signal.aborted || tree.current?.contains(document.activeElement)) return;
+      if (
+        controller.signal.aborted ||
+        (!highlightedPath && tree.current?.contains(document.activeElement))
+      )
+        return;
       if (added.length)
         setExtra((previous) => [
           ...new Map([...previous, ...added].map((entry) => [entry.path, entry])).values(),
         ]);
       if (opened.length) setLoaded((previous) => new Set([...previous, ...opened]));
-      if (added.some((entry) => entry.path === selected)) selectEntry(selected);
+      if (!highlightedPath && added.some((entry) => entry.path === revealPath))
+        selectEntry(revealPath);
       setExpanded((previous) =>
-        parents.every((path: any) => previous.has(path))
-          ? previous
-          : new Set([...previous, ...parents]),
+        parents.every((path) => previous.has(path)) ? previous : new Set([...previous, ...parents]),
       );
     }
     reveal().catch((error) => {
       if (!controller.signal.aborted) notify(error.message, true);
     });
     return () => controller.abort();
-  }, [selected, selectionRequest, entries, allEntries, loaded, project.id, api, notify]);
+  }, [
+    revealPath,
+    highlightedPath,
+    selectionRequest,
+    entries,
+    allEntries,
+    loaded,
+    project.id,
+    api,
+    notify,
+  ]);
   const folders = useMemo(() => {
     const map = new Map();
     for (const entry of allEntries) {
@@ -328,7 +356,12 @@ export default memo(function FileTree({
     const rows: any[] = [];
     function visit(parent = '', depth = 0) {
       for (const entry of folders.get(parent) || []) {
-        if (!showMeta && entry.type === 'file' && entry.name.toLowerCase().endsWith('.meta'))
+        if (
+          !showMeta &&
+          entry.path !== highlightedPath &&
+          entry.type === 'file' &&
+          entry.name.toLowerCase().endsWith('.meta')
+        )
           continue;
         rows.push({ entry, depth });
         if (entry.type === 'directory' && expanded.has(entry.path)) visit(entry.path, depth + 1);
@@ -336,13 +369,18 @@ export default memo(function FileTree({
     }
     visit();
     return rows;
-  }, [folders, expanded, showMeta]);
+  }, [folders, expanded, showMeta, highlightedPath]);
   useEffect(() => {
-    if (activePath !== selected || tree.current?.contains(document.activeElement)) return;
+    if (
+      !revealPath ||
+      (!highlightedPath &&
+        (activePath !== selected || tree.current?.contains(document.activeElement)))
+    )
+      return;
     [...tree.current.querySelectorAll<FocusableElement>('[data-file-path]')]
-      .find((row) => row.dataset.filePath === selected)
+      .find((row) => row.dataset.filePath === revealPath)
       ?.scrollIntoView({ block: 'nearest' });
-  }, [selected, activePath, visible]);
+  }, [revealPath, highlightedPath, selected, activePath, visible]);
   const visiblePaths = visible.map(({ entry }) => entry.path);
   async function toggle(entry: { path: string; type?: string; lazy?: boolean }) {
     if (entry.lazy && !loaded.has(entry.path)) {
@@ -735,8 +773,8 @@ export default memo(function FileTree({
           <div
             key={entry.path}
             data-file-path={entry.path}
-            className={`file-row ${ignoredChangePath(entry.path, visibility.paths) ? 'changes-ignored' : ''} ${activePath === entry.path && (!selection.size || selection.has(entry.path)) ? 'selected' : ''} ${selection.has(entry.path) ? 'multi-selected' : ''}`}
-            style={{ paddingLeft: 8 + depth * 16 }}
+            className={`file-row ${ignoredChangePath(entry.path, visibility.paths) ? 'changes-ignored' : ''} ${activePath === entry.path && (!selection.size || selection.has(entry.path)) ? 'selected' : ''} ${selection.has(entry.path) ? 'multi-selected' : ''} ${highlightedPath === entry.path ? 'link-highlighted' : ''}`}
+            style={{ paddingLeft: `calc(8px + ${depth} * var(--file-indent-step, 16px))` }}
           >
             <span className="file-guides" aria-hidden="true">
               {Array.from({ length: depth }, (_, index) => (
@@ -802,6 +840,7 @@ export default memo(function FileTree({
           </div>
         ))}
       </div>
+      {!allEntries.length && emptyState}
       {menu && <ContextMenu menu={menu} items={menuItems()} onClose={closeMenu} />}
       {detail && (
         <Dialog

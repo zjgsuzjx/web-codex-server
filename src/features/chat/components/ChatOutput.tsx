@@ -104,7 +104,7 @@ export function Markdown({ text = '', threadId, onFile, notify, onPreview }: Mar
               onFile
                 ? (event) => {
                     event.preventDefault();
-                    onFile(local.path);
+                    onFile(local.path, local.line, local.column);
                   }
                 : undefined
             }

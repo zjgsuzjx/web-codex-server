@@ -37,6 +37,7 @@ type FindInFile = (() => void) | null;
 export interface CodeEditorProps {
   ref?: Ref<FindInFile>;
   file: string;
+  filePosition?: monaco.IPosition;
   content: string | undefined;
   dirty?: boolean;
   onChange: (value: string | undefined) => void;
@@ -76,6 +77,7 @@ for (const defaults of [
 export default memo(function CodeEditor({
   ref,
   file,
+  filePosition,
   content,
   dirty = false,
   onChange,
@@ -104,6 +106,34 @@ export default memo(function CodeEditor({
   const [mountedEditor, setMountedEditor] = useState<monaco.editor.IStandaloneCodeEditor | null>(
     null,
   );
+  useEffect(() => {
+    const model = mountedEditor?.getModel();
+    if (!mountedEditor || !model || !filePosition) return;
+    const position = model.validatePosition(filePosition);
+    const { lineNumber } = position;
+    mountedEditor.layout();
+    mountedEditor.setPosition(position);
+    const reveal = () =>
+      mountedEditor.revealPositionInCenter(position, monaco.editor.ScrollType.Immediate);
+    // Opening the panel or resizing the tree can rewrap the target after the jump.
+    const layout = mountedEditor.onDidLayoutChange(reveal);
+    reveal();
+    const highlight = mountedEditor.createDecorationsCollection([
+      {
+        range: new monaco.Range(lineNumber, 1, lineNumber, model.getLineMaxColumn(lineNumber)),
+        options: {
+          isWholeLine: true,
+          showIfCollapsed: true,
+          className: 'file-link-line-highlight',
+          marginClassName: 'file-link-line-highlight',
+        },
+      },
+    ]);
+    return () => {
+      layout.dispose();
+      highlight.clear();
+    };
+  }, [mountedEditor, file, filePosition]);
   useImperativeHandle<FindInFile, FindInFile>(
     ref,
     () => mountedEditor && (() => mountedEditor.trigger('file-toolbar', 'actions.find', null)),
