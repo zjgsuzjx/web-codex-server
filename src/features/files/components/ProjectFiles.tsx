@@ -17,6 +17,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import type { IPosition } from 'monaco-editor';
 import type * as React from 'react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { ApiClient } from '../../../../shared/contracts/api.ts';
@@ -57,6 +58,8 @@ export interface ProjectFilesProps {
   uploadDisabled: boolean;
   uploadProgress: ProtocolRecord | null | undefined;
   focusFile: string | null;
+  filePosition?: IPosition;
+  highlightedTreePath?: string;
   onFocused?: ProtocolCallback;
   onQuickOpen: ProtocolCallback;
   onCancelUpload: ProtocolCallback;
@@ -175,6 +178,8 @@ export default function ProjectFiles({
   uploadDisabled,
   uploadProgress,
   focusFile,
+  filePosition,
+  highlightedTreePath,
   onFocused,
   onQuickOpen,
   onCancelUpload,
@@ -405,10 +410,20 @@ export default function ProjectFiles({
             ) : (
               <FileTree
                 entries={files}
+                emptyState={
+                  !filesLoading && (
+                    <div className="files-empty">
+                      <FolderOpen size={25} />
+                      <p>项目还是空的</p>
+                      <button onClick={onUploadFiles}>上传你的第一个文件</button>
+                    </div>
+                  )
+                }
                 sort={sort}
                 showMeta={showMeta}
                 onOpen={openFile}
                 selected={selectedFile}
+                highlightedPath={highlightedTreePath}
                 selectionRequest={selectionRequest}
                 onAction={onAction}
                 onContext={onContext}
@@ -423,13 +438,6 @@ export default function ProjectFiles({
                 beforeDelete={beforeDelete}
                 notify={notify}
               />
-            )}
-            {!filesLoading && !files.length && (
-              <div className="files-empty">
-                <FolderOpen size={25} />
-                <p>项目还是空的</p>
-                <button onClick={onUploadFiles}>上传你的第一个文件</button>
-              </div>
             )}
           </>
         ) : (
@@ -514,6 +522,7 @@ export default function ProjectFiles({
                     focusRequested={focusFile === tab.path}
                     onFocused={onFocused}
                     file={`${project.id}/${tab.path}`}
+                    filePosition={filePosition}
                     content={tab.content}
                     dirty={dirty}
                     onChange={onCodeChange}
