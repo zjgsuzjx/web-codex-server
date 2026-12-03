@@ -407,10 +407,10 @@
 .file-row.multi-selected {
   background: var(--ui-selected);
 }
-.file-row.selected {
+.file-row:is(.selected, .link-highlighted) {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
-.file-row.selected::before {
+.file-row:is(.selected, .link-highlighted)::before {
   content: '';
   position: absolute;
   left: 0;
@@ -483,10 +483,10 @@
   margin: 0;
   accent-color: var(--accent);
 }
-.file-row:is(:hover, :focus-within, .selected) {
+.file-row:is(:hover, :focus-within, .selected, .link-highlighted) {
   padding-right: 29px;
 }
-.file-row:is(:hover, :focus-within, .selected) > .file-more {
+.file-row:is(:hover, :focus-within, .selected, .link-highlighted) > .file-more {
   opacity: 1;
   pointer-events: auto;
 }
@@ -495,8 +495,14 @@
 }
 @media (max-width: 800px) {
   .file-row,
-  .file-row:is(:hover, :focus-within, .selected) {
+  .file-row:is(:hover, :focus-within, .selected, .link-highlighted) {
     padding-right: 51px;
+  }
+  .file-row.link-highlighted {
+    --file-indent-step: 0px;
+  }
+  .file-row.link-highlighted :is(.file-guides, .file-spacer) {
+    display: none;
   }
   .file-row .file-select {
     display: block;
@@ -717,6 +723,9 @@
 .code-editor .monaco-editor .margin-view-overlays .line-numbers {
   font-size: 12.5px;
 }
+.code-editor .monaco-editor .file-link-line-highlight {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
 .code-editor .monaco-editor .find-widget.narrow-find-widget {
   /* Monaco reserves two scrollbar widths on the right of the widget. */
   max-width: calc(100% - 16px) !important;
@@ -925,10 +934,11 @@
 @media (forced-colors: active) {
   .editor-tab.active,
   .file-row.selected,
+  .file-row.link-highlighted,
   .file-row.multi-selected {
     outline: 1px solid Highlight;
   }
-  .file-row.selected::before {
+  .file-row:is(.selected, .link-highlighted)::before {
     background: Highlight;
     forced-color-adjust: none;
   }

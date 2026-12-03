@@ -35,6 +35,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import type { IPosition } from 'monaco-editor';
 import type * as React from 'react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { olderTurnLimit, recentTurnLimit } from '../../shared/chat/history.ts';
@@ -168,6 +169,19 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     [tabs, setTabs] = useState<EditorTab[]>([]),
     [selectedFile, setSelectedFile] = useState<string | null>(null),
     [fileBusy, setFileBusy] = useState(false);
+  const [fileLocation, setFileLocation] = useState<{
+    projectId: string;
+    path: string;
+    position?: IPosition;
+  } | null>(null);
+  useEffect(() => {
+    if (!fileLocation) return;
+    const clear = () => setFileLocation(null);
+    // Capture clears the old highlight before a file link can request another.
+    const events = ['click', 'auxclick', 'contextmenu'];
+    events.forEach((event) => document.addEventListener(event, clear, true));
+    return () => events.forEach((event) => document.removeEventListener(event, clear, true));
+  }, [fileLocation]);
   const [review, setReview] = useState<ProtocolRecord | null | undefined>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationSnapshot | null>(null);
@@ -274,7 +288,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
   if (!settingsQueue.current)
     settingsQueue.current = createSettingsQueue(user.settings, { save: persistSettings });
   const selectedFileRef = useRef<string | null | undefined>(undefined!),
-    openFileRef = useRef<ProtocolCallback>(undefined!),
+    openFileRef = useRef<typeof openFile>(undefined!),
     fileActionRef = useRef<ProtocolCallback>(undefined!),
     saveFileRef = useRef<ProtocolCallback>(undefined!),
     capabilityCache = useRef<{ time: number; pending: Promise<unknown> | null }>({
@@ -286,7 +300,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
   openFileRef.current = openFile;
   fileActionRef.current = fileAction;
   saveFileRef.current = saveFile;
-  const openCurrentFile = useCallback((...args: any[]) => openFileRef.current(...args), []);
+  const openCurrentFile = useCallback((path: string) => openFileRef.current(path), []);
   const openQuickFile = useCallback(
     (path: any) => {
       setQuickOpenFocus(path);
@@ -398,7 +412,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     if (window.innerWidth < 1100) setEditor(false);
   }, []);
   const messageFile = useCallback(
-    (rel: any) => {
+    (rel: string, line?: number | null, column?: number | null) => {
       const id = projectRef.current?.id;
       let local = rel.replace('/workspace/' + id + '/', '');
       if (user.hostProjectBase) local = local.replace(user.hostProjectBase + '/' + id + '/', '');
@@ -406,8 +420,9 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
         notify('这是服务器目录中的文件，可通过 Codex 或服务器终端查看和修改');
         return;
       }
-      setEditor(true);
-      openFileRef.current(local);
+      openFileRef.current(local, false, {
+        position: line ? { lineNumber: line, column: column ?? 1 } : undefined,
+      });
     },
     [user.hostProjectBase, notify],
   );
@@ -916,6 +931,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     requestAnimationFrame(() => sidebarToggle.current?.focus());
   }
   function closeEditor() {
+    setFileLocation(null);
     setEditor(false);
     requestAnimationFrame(() => editorToggle.current?.focus());
   }
@@ -1249,18 +1265,23 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
       await refreshFiles(targetProject).catch(() => {});
     }
   }
-  async function openFile(rel: string, reload = false) {
+  async function openFile(rel: string, reload = false, reference?: { position?: IPosition }) {
+    const target = projectRef.current;
+    if (!target) return;
+    const position = reference?.position;
+    const location = position ? { projectId: target.id, path: rel, position } : null;
     setReview(null);
-    if (!reload && tabs.find((t) => t.path === rel)) {
+    const existing = !reload && tabs.find((t) => t.path === rel);
+    if (existing) {
       ++fileRequest.current;
       setFileBusy(false);
       setSelectedFile(rel);
+      setFileLocation(existing.kind === 'image' ? null : location);
       setEditor(true);
       return;
     }
-    const target = projectRef.current;
-    if (!target) return;
     const request = ++fileRequest.current;
+    setFileLocation(null);
     setFileBusy(true);
     setEditor(true);
     try {
@@ -1279,9 +1300,13 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
           : [...prev, tab],
       );
       setSelectedFile(rel);
+      setFileLocation(data.kind === 'image' ? null : location);
     } catch (caughtError) {
+      if (target.id !== projectRef.current?.id || request !== fileRequest.current) return;
       const e = caughtError as AppError;
-      notify(e.message, true);
+      if (reference && (e.status === 413 || e.status === 415))
+        setFileLocation({ projectId: target.id, path: rel });
+      else notify(e.message, true);
     } finally {
       if (request === fileRequest.current) setFileBusy(false);
     }
@@ -1562,6 +1587,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     }
   }
   const tab = tabs.find((x) => x.path === selectedFile),
+    activeFileLocation = editor && fileLocation?.projectId === project?.id ? fileLocation : null,
     visibleThreads = threads.filter(
       (t) =>
         (!project || t.project_id === project.id) &&
@@ -2207,6 +2233,14 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                   ) : (
                     <ProjectFiles
                       focusFile={quickOpenFocus}
+                      filePosition={
+                        activeFileLocation?.path === tab?.path
+                          ? activeFileLocation?.position
+                          : undefined
+                      }
+                      highlightedTreePath={
+                        activeFileLocation?.position ? undefined : activeFileLocation?.path
+                      }
                       onFocused={finishQuickFocus}
                       onQuickOpen={showQuickOpen}
                       project={project!}
@@ -2238,7 +2272,10 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                       onDownload={downloadFiles}
                       onDeleted={filesDeleted}
                       beforeDelete={beforeFileDelete}
-                      onSelect={setSelectedFile}
+                      onSelect={(path) => {
+                        setFileLocation(null);
+                        setSelectedFile(path);
+                      }}
                       onCloseTabs={closeTabs}
                       onReload={reloadFile}
                       onSave={saveFile}
