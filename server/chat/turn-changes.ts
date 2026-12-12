@@ -298,8 +298,10 @@ export function createTurnChanges({
     return state.running;
   }
   return {
-    busy() {
-      return [...states.values()].some((state) => state.running);
+    busy(uid?: string, ids?: Set<string>) {
+      return [...states.values()].some(
+        (state) => state.running && (!uid || (state.user.id === uid && ids?.has(state.thread.id))),
+      );
     },
     async begin(user: StoredUser, thread: Thread & ProtocolRecord) {
       const id = key(user.id, thread.id);
