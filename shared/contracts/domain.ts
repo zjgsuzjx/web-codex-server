@@ -145,6 +145,7 @@ export interface Thread {
   user_id?: string;
   created?: number;
   favorite?: boolean;
+  pinned?: boolean;
   firstTurnAt?: number | null;
   lastTurnAt?: number | null;
   activeTurn?: import('./protocol.ts').Turn | null;

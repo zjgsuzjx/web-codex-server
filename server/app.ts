@@ -128,6 +128,7 @@ export async function createApp(options: AppOptions = {}) {
     uploads = new Map(),
     uploadLocks = new Set<string>(),
     rates = new Map(),
+    deletingProjects = new Set<string>(),
     mutationLocks = new Map(),
     eventCounters = new Map();
   let resources: { observe: any; invalidateStorage: any; read: any; readCodex: any },
@@ -780,6 +781,14 @@ export async function createApp(options: AppOptions = {}) {
     store.audit(req.user.id, 'password/change');
     await login(res, store.user(req.user.id)!);
   });
+  app.use('/api/threads/:id', (req, _res, next) => {
+    if (
+      deletingProjects.size &&
+      deletingProjects.has(store.thread(req.user, req.params.id).project_id)
+    )
+      fail(409, '项目正在删除');
+    next();
+  });
   app.get('/api/projects', (req, res) =>
     res.json(
       store.all(
@@ -816,6 +825,104 @@ export async function createApp(options: AppOptions = {}) {
       req.user.id,
     );
     res.json({ ok: true });
+  });
+  app.delete('/api/projects/:id', async (req, res) => {
+    const u = req.user;
+    rate(req, 'project-delete', 10);
+    const p = store.project(u, req.params.id);
+    const password = req.body?.password;
+    if (
+      typeof password !== 'string' ||
+      !password ||
+      password.length > 128 ||
+      !(await passwordMatches(password, u.password))
+    )
+      fail(403, '账户密码不正确');
+    await mutation(u, async () => {
+      if (store.auth(req)?.password !== u.password) fail(403, '登录状态已变更，请重新登录');
+      store.project(u, p.id);
+      const threads = store.all<{ id: string }>(
+        'SELECT id FROM threads WHERE user_id=? AND project_id=?',
+        u.id,
+        p.id,
+      );
+      const ids = new Set(threads.map((t) => t.id));
+      if (
+        [...uploads.values()].some(
+          (item) =>
+            item.uid === u.id && (item.project?.id === p.id || item.thread?.project_id === p.id),
+        )
+      )
+        fail(409, '请先完成或取消该项目的上传任务');
+      if (
+        [...(clients.get(u.id) ?? [])].some(
+          (ws) => ws.terminal?.projectId === p.id && !ws.terminal.stream.destroyed,
+        )
+      )
+        fail(409, '请先关闭该项目的终端');
+      if (
+        turnActivity.active(u.id).some((t) => ids.has(t.threadId)) ||
+        threads.some((t) => titleJobs.has(t.id)) ||
+        turnChanges.busy(u.id, ids)
+      )
+        fail(409, '项目中有对话正在处理，请稍后重试');
+      deletingProjects.add(p.id);
+      try {
+        const attachments = store.all<{ id: string }>(
+          'SELECT a.id FROM attachments a JOIN threads t ON t.id=a.thread_id WHERE t.project_id=? AND t.user_id=? AND a.user_id=?',
+          p.id,
+          u.id,
+          u.id,
+        );
+        if (threads.some(({ id }) => !/^[a-zA-Z0-9_-]+$/.test(id))) fail(400, '对话标识无效');
+        // Keep the ownership records until all external cleanup succeeds so retries
+        // can finish a partially completed deletion, including archived threads.
+        for (const { id } of threads) {
+          try {
+            await codex.call(u, 'thread/delete', { threadId: id });
+          } catch (error) {
+            if (
+              !(error instanceof Error && error.message === 'no rollout found for thread id ' + id)
+            )
+              fail(502, '未能清除全部 Codex 对话，请稍后重试');
+          }
+          codex.instances.get(u.id)?.loaded?.delete(id);
+          asyncInputs.get(u.id)?.observe({ method: 'thread/deleted', params: { threadId: id } });
+        }
+        const remove = async (rel: string) => {
+          try {
+            await safeRemove(userDir(u), rel);
+          } catch (error) {
+            if ((error as AppError).status !== 404 && (error as AppError).code !== 'ENOENT')
+              throw error;
+          }
+        };
+        for (const { id } of attachments) await remove('codex/chat-attachments/' + id);
+        for (const { id } of threads) {
+          await remove('codex/generated_images/' + id);
+        }
+        await remove('projects/' + p.id);
+        store.db.exec('BEGIN IMMEDIATE');
+        try {
+          for (const { id } of threads) {
+            store.run('DELETE FROM events WHERE user_id=? AND thread_id=?', u.id, id);
+            store.run('DELETE FROM attachments WHERE user_id=? AND thread_id=?', u.id, id);
+          }
+          store.run('DELETE FROM threads WHERE user_id=? AND project_id=?', u.id, p.id);
+          store.run('DELETE FROM projects WHERE user_id=? AND id=?', u.id, p.id);
+          store.audit(u.id, 'project/delete');
+          store.db.exec('COMMIT');
+        } catch (error) {
+          store.db.exec('ROLLBACK');
+          throw error;
+        }
+        const deleted = { projectId: p.id, threadIds: [...ids] };
+        for (const ws of clients.get(u.id) || []) send(ws, { type: 'project/deleted', ...deleted });
+        res.json(deleted);
+      } finally {
+        deletingProjects.delete(p.id);
+      }
+    });
   });
   app.get('/api/projects/:id/files', async (req, res) => {
     const p = store.project(req.user, req.params.id),
@@ -1018,43 +1125,47 @@ export async function createApp(options: AppOptions = {}) {
           `SELECT t.*,
              (SELECT MIN(started_at) FROM turn_activity WHERE thread_id=t.id) AS firstTurnAt,
              (SELECT MAX(started_at) FROM turn_activity WHERE thread_id=t.id) AS lastTurnAt
-           FROM threads t WHERE t.user_id=? AND t.archived=0 ORDER BY t.created DESC`,
+           FROM threads t WHERE t.user_id=? AND t.archived=0 ORDER BY t.pinned DESC, t.created DESC`,
           req.user.id,
         )
         .map((thread) => ({
           ...thread,
           favorite: Boolean(thread.favorite),
+          pinned: Boolean(thread.pinned),
           activeTurn: active.get(thread.id) || null,
         })),
     );
   });
-  app.post('/api/threads', async (req, res) => {
-    const p = store.project(req.user, req.body.projectId),
-      s = settings(JSON.parse(req.user.settings));
-    const result = await codex.call(req.user, 'thread/start', {
-      cwd: projectCwd(config, req.user, p.id),
-      ...threadSettings(s),
-    });
-    const t = {
-      id: result.thread.id,
-      user_id: req.user.id,
-      project_id: p.id,
-      title: req.body.title?.slice(0, 100) || '新对话',
-      created: Date.now(),
-      archived: 0,
-      favorite: false,
-    };
-    store.run(
-      "INSERT INTO threads(id,user_id,project_id,title,created,title_state) VALUES(?,?,?,?,?,'pending')",
-      t.id,
-      t.user_id,
-      t.project_id,
-      t.title,
-      t.created,
-    );
-    codex.instances.get(req.user.id)?.loaded.add(t.id);
-    res.status(201).json(t);
-  });
+  app.post('/api/threads', async (req, res) =>
+    mutation(req.user, async () => {
+      const p = store.project(req.user, req.body.projectId),
+        s = settings(JSON.parse(req.user.settings));
+      const result = await codex.call(req.user, 'thread/start', {
+        cwd: projectCwd(config, req.user, p.id),
+        ...threadSettings(s),
+      });
+      const t = {
+        id: result.thread.id,
+        user_id: req.user.id,
+        project_id: p.id,
+        title: req.body.title?.slice(0, 100) || '新对话',
+        created: Date.now(),
+        archived: 0,
+        favorite: false,
+        pinned: false,
+      };
+      store.run(
+        "INSERT INTO threads(id,user_id,project_id,title,created,title_state) VALUES(?,?,?,?,?,'pending')",
+        t.id,
+        t.user_id,
+        t.project_id,
+        t.title,
+        t.created,
+      );
+      codex.instances.get(req.user.id)?.loaded.add(t.id);
+      res.status(201).json(t);
+    }),
+  );
   app.get('/api/threads/:id', async (req, res) => {
     const t = store.thread(req.user, req.params.id),
       s = settings(JSON.parse(req.user.settings));
@@ -1156,6 +1267,18 @@ export async function createApp(options: AppOptions = {}) {
   app.get('/api/threads/:id/media', async (req, res) => {
     const t = store.thread(req.user, req.params.id);
     sendImage(req, res, await readMedia(config, req.user, t, req.query.path as string));
+  });
+  app.put('/api/threads/:id/pinned', (req, res) => {
+    const t = store.thread(req.user, req.params.id);
+    const pinned = req.body?.pinned;
+    if (typeof pinned !== 'boolean') fail(400, '置顶状态无效');
+    store.run(
+      'UPDATE threads SET pinned=? WHERE id=? AND user_id=?',
+      Number(pinned),
+      t.id,
+      req.user.id,
+    );
+    res.json({ pinned });
   });
   app.put('/api/threads/:id/favorite', (req, res) => {
     const t = store.thread(req.user, req.params.id);
@@ -1533,6 +1656,12 @@ export async function createApp(options: AppOptions = {}) {
     if (config.changingUsers.has(u.id)) fail(409, '账号权限正在更新，请重新登录');
     executionTarget(u);
     if (method === 'connection/ping') return { ok: true };
+    if (
+      deletingProjects.size &&
+      (deletingProjects.has(params?.projectId) ||
+        (params?.threadId && deletingProjects.has(store.thread(u, params.threadId).project_id)))
+    )
+      fail(409, '项目正在删除');
     if (method === 'terminal/start') {
       const p = store.project(u, params.projectId);
       if (ws!.terminal) ws!.terminal.close();
@@ -1546,6 +1675,7 @@ export async function createApp(options: AppOptions = {}) {
         (data) => send(ws!, { type: 'terminal/data', data: data.toString('base64') }),
         () => send(ws!, { type: 'terminal/closed' }),
       );
+      ws!.terminal!.projectId = p.id;
       store.audit(u.id, 'terminal/start');
       return { ok: true };
     }
@@ -2095,7 +2225,10 @@ export async function createApp(options: AppOptions = {}) {
             )
               fail(400, '请求格式无效');
             try {
-              const result = await rpc(ws, store.user(u.id)!, msg.method, msg.params);
+              const invoke = () => rpc(ws, store.user(u.id)!, msg.method, msg.params);
+              const result = await (['thread/fork', 'terminal/start'].includes(msg.method)
+                ? mutation(u, invoke)
+                : invoke());
               send(ws!, { id: msg.id, result });
             } catch (caughtError) {
               const e = caughtError as AppError;

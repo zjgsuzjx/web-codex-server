@@ -69,6 +69,7 @@ function ActionDialog({ request, onFinish }: ActionDialogProps) {
     hint,
     placeholder,
     maxLength = 1000,
+    password = false,
     initialValue = '',
     confirmLabel = '确认',
     cancelLabel = '取消',
@@ -103,7 +104,7 @@ function ActionDialog({ request, onFinish }: ActionDialogProps) {
   async function submit(e: { preventDefault: () => void }) {
     e.preventDefault();
     if (pending.current) return;
-    const result = kind === 'input' ? value.trim() : true;
+    const result = kind === 'input' ? (password ? value : value.trim()) : true;
     if (kind === 'input' && !result) {
       setError(`请输入${label || '内容'}`);
       input.current.focus({ preventScroll: true });
@@ -114,10 +115,11 @@ function ActionDialog({ request, onFinish }: ActionDialogProps) {
     setError('');
     try {
       await request.onConfirm?.(result);
-      if (alive.current) finish(result);
+      if (alive.current) finish(password ? true : result);
     } catch (caughtError) {
       const e = caughtError as AppError;
       if (alive.current) {
+        if (password) setValue('');
         setError(e.message || '操作失败，请重试');
         pending.current = false;
         setBusy(false);
@@ -153,6 +155,8 @@ function ActionDialog({ request, onFinish }: ActionDialogProps) {
               {label}
               <input
                 ref={input}
+                type={password ? 'password' : 'text'}
+                autoComplete={password ? 'current-password' : undefined}
                 id={uid}
                 value={value}
                 maxLength={maxLength}
@@ -168,7 +172,7 @@ function ActionDialog({ request, onFinish }: ActionDialogProps) {
             </label>
             <div className="action-input-hint" id={`${uid}-hint`}>
               <span>{hint || '输入完成后，按 Enter 确认。'}</span>
-              {maxLength <= 200 && (
+              {!password && maxLength <= 200 && (
                 <span>
                   {value.length}/{maxLength}
                 </span>

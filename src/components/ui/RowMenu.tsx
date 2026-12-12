@@ -1,59 +1,63 @@
 import { MoreHorizontal } from 'lucide-react';
-import type * as React from 'react';
-import { useEffect, useRef, useState } from 'react';
-import type { FocusableElement } from '../../types/dom.ts';
-export interface RowMenuProps {
+import type { MouseEvent, ReactNode } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import type { ProtocolRecord } from '../../../shared/contracts/protocol.ts';
+import ContextMenu from './ContextMenu.tsx';
+
+interface RowMenuProps {
+  className: string;
   label: string;
-  size?: number;
-  children?: React.ReactNode;
+  heading: string;
+  items: ProtocolRecord[];
+  children: ReactNode;
 }
 
-// One listener per workspace also covers an outside click immediately after opening.
-export function useRowMenuDismissal() {
-  useEffect(() => {
-    const menus = () => [...document.querySelectorAll<FocusableElement>('.row-menu[open]')];
-    const closeOutside = (event: Event) => {
-      for (const menu of menus()) if (!menu.contains(event.target as Node)) menu.open = false;
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      const open = menus();
-      if (!open.length) return;
-      event.preventDefault();
-      event.stopPropagation();
-      for (const menu of open) menu.open = false;
-      open.at(-1)!.querySelector<FocusableElement>('summary')!.focus();
-    };
-    document.addEventListener('pointerdown', closeOutside, true);
-    document.addEventListener('focusin', closeOutside);
-    document.addEventListener('keydown', escape, true);
-    return () => {
-      document.removeEventListener('pointerdown', closeOutside, true);
-      document.removeEventListener('focusin', closeOutside);
-      document.removeEventListener('keydown', escape, true);
-    };
-  }, []);
-}
-
-export default function RowMenu({ label, size = 16, children }: RowMenuProps) {
-  const root = useRef<HTMLDetailsElement>(undefined!);
-  const [open, setOpen] = useState(false);
+export default function RowMenu({ className, label, heading, items, children }: RowMenuProps) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; trigger: HTMLButtonElement } | null>(
+    null,
+  );
+  const options = useMemo(
+    () => menu && { ...menu, label, heading, sidebar: true },
+    [menu, label, heading],
+  );
+  function open(event: MouseEvent) {
+    if (event.defaultPrevented || !trigger.current) return;
+    event.preventDefault();
+    const button = trigger.current;
+    if (event.type === 'click' && menu) return setMenu(null);
+    const rect = button.getBoundingClientRect();
+    const pointer = event.type === 'contextmenu' && (event.clientX || event.clientY);
+    setMenu({
+      trigger: button,
+      x: pointer ? event.clientX : rect.right,
+      y: pointer ? event.clientY : rect.bottom,
+    });
+  }
   return (
-    <details
-      className="row-menu"
-      ref={root}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary aria-label={label} aria-expanded={open}>
-        <MoreHorizontal size={size} />
-      </summary>
-      <div
-        onClick={(event) => {
-          if ((event.target as HTMLElement).closest('button,a')) root.current.open = false;
-        }}
+    <div className={className} onContextMenu={open}>
+      {children}
+      <button
+        type="button"
+        ref={trigger}
+        className="sidebar-more"
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        onClick={open}
       >
-        {children}
-      </div>
-    </details>
+        <MoreHorizontal size={16} />
+      </button>
+      {options && (
+        <ContextMenu
+          menu={options}
+          items={items}
+          onClose={(restore: boolean) => {
+            setMenu(null);
+            if (restore) trigger.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
+    </div>
   );
 }
