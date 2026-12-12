@@ -90,7 +90,7 @@ export default function ContextMenu({ menu, items, onClose }: ContextMenuProps) 
       ref={root}
       role="menu"
       aria-label={menu.label || '操作菜单'}
-      className="context-menu"
+      className={menu.sidebar ? 'context-menu sidebar-context-menu' : 'context-menu'}
       style={{ ...position, visibility: position ? 'visible' : 'hidden' }}
       onKeyDown={navigate}
       onContextMenu={(event) => event.preventDefault()}
@@ -105,7 +105,7 @@ export default function ContextMenu({ menu, items, onClose }: ContextMenuProps) 
             role="menuitem"
             key={item.label}
             disabled={item.disabled}
-            className={item.danger ? 'danger-text' : ''}
+            className={item.danger ? 'danger-text' : item.active ? 'is-active' : ''}
             onClick={() => {
               // Dialogs must capture the persistent trigger, rather than a disappearing menu item.
               close.current(true);

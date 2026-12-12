@@ -25,6 +25,8 @@ import {
   PanelLeft,
   Paperclip,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Search,
   ShieldCheck,
@@ -66,7 +68,7 @@ import useActionDialog from '../components/ui/ActionDialog.tsx';
 import IconButton from '../components/ui/IconButton.tsx';
 import LoadingPlaceholder from '../components/ui/LoadingPlaceholder.tsx';
 import Modal from '../components/ui/Modal.tsx';
-import RowMenu, { useRowMenuDismissal } from '../components/ui/RowMenu.tsx';
+import RowMenu from '../components/ui/RowMenu.tsx';
 import Tooltip from '../components/ui/Tooltip.tsx';
 import { useAppearance } from '../features/appearance/components/Appearance.tsx';
 import { BrowserGraphicsNotice } from '../features/appearance/components/BrowserGraphics.tsx';
@@ -144,9 +146,8 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     (skins: any) => setUser((current) => (current ? { ...current, skins } : current)),
     [setUser],
   );
-  useRowMenuDismissal();
   const dialogs = useActionDialog();
-  const favoritePending = useRef(new Set<string>());
+  const flagPending = useRef(new Set<string>());
   const [welcomeVisible, setWelcomeVisible] = useState(true),
     [welcomeError, setWelcomeError] = useState('');
   const enterWorkspace = useCallback(() => setWelcomeVisible(false), []);
@@ -256,6 +257,8 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     autoScroll = useRef(true),
     firstReady = useRef(true),
     tabRefs = useRef(tabs);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   threadRef.current = thread;
   projectRef.current = project;
   activeRef.current = activeTurn;
@@ -551,6 +554,8 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     }
   }
   function event(msg: {
+    projectId?: string;
+    threadIds?: string[];
     snapshot?: NotificationSnapshot;
     type: string;
     skins: any;
@@ -561,6 +566,10 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     error: string;
     event: any;
   }) {
+    if (msg.type === 'project/deleted' && msg.projectId && msg.threadIds) {
+      forgetProject(msg.projectId, msg.threadIds);
+      return;
+    }
     if (msg.type === 'site/notifications') {
       if (msg.snapshot) setNotifications(msg.snapshot);
       return;
@@ -950,6 +959,10 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
       }))
     )
       return;
+    switchProject(p);
+    if (mobile) closeSidebar();
+  }
+  function switchProject(p: Project | null) {
     projectRef.current = p;
     setProject(p);
     resetConversation();
@@ -959,7 +972,68 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     setSelectedFile(null);
     setFiles([]);
     setContextFile(null);
-    if (mobile) closeSidebar();
+    setFileLocation(null);
+  }
+
+  function forgetProject(id: string, threadIds: string[]) {
+    const remaining = projectsRef.current.filter((p) => p.id !== id);
+    projectsRef.current = remaining;
+    setProjects(remaining);
+    setThreads((prev) => prev.filter((t) => t.project_id !== id));
+    const keys = new Set([...threadIds, 'new:' + id]);
+    setDraftAttachments((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([key]) => !keys.has(key))),
+    );
+    setActivity((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([key]) => !keys.has(key))),
+    );
+    setRequests((prev) =>
+      prev.filter((request) => !request.params.threadId || !keys.has(request.params.threadId)),
+    );
+    if (projectRef.current?.id === id) {
+      switchProject(remaining[0] ?? null);
+      setInput('');
+      setSearch('');
+      setAttachmentPreview(null);
+      setEditor(false);
+    }
+  }
+  async function deleteProject(p: Project) {
+    if (
+      !(await dialogs.confirm({
+        key: 'delete-project:' + p.id,
+        title: '删除项目空间？',
+        detail: p.name,
+        description:
+          '项目中的所有文件、附件和对话（包括已归档对话）都会被永久删除，未保存的修改也会丢失。',
+        danger: true,
+        icon: Trash2,
+        confirmLabel: '确认删除',
+      }))
+    )
+      return;
+    await dialogs.input({
+      key: 'verify-delete:' + p.id,
+      title: '验证账户密码',
+      detail: p.name,
+      description: '请输入当前账户的登录密码，确认永久删除此项目空间。',
+      password: true,
+      label: '账户密码',
+      maxLength: 128,
+      placeholder: '输入账户密码',
+      hint: '删除后无法恢复。',
+      danger: true,
+      icon: ShieldCheck,
+      confirmLabel: '永久删除',
+      onConfirm: async (password: string) => {
+        const result = await api<{ threadIds: string[] }>(`/projects/${p.id}`, {
+          method: 'DELETE',
+          body: { password },
+        });
+        forgetProject(p.id, result.threadIds);
+        notify('项目空间已删除');
+      },
+    });
   }
   async function chooseThread(t: Thread) {
     const p = projects.find((x) => x.id === t.project_id);
@@ -1509,19 +1583,20 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
       setToolBusy(action);
     }
     try {
-      if (action === 'favorite') {
-        if (favoritePending.current.has(t.id)) return;
-        favoritePending.current.add(t.id);
+      if (action === 'favorite' || action === 'pinned') {
+        const key = action + ':' + t.id;
+        if (flagPending.current.has(key)) return;
+        flagPending.current.add(key);
         try {
-          const { favorite } = await api<{ favorite: boolean }>(`/threads/${t.id}/favorite`, {
+          const result = await api<Record<string, boolean>>(`/threads/${t.id}/${action}`, {
             method: 'PUT',
-            body: { favorite: !t.favorite },
+            body: { [action]: !t[action] },
           });
           setThreads((prev) =>
-            prev.map((item) => (item.id === t.id ? { ...item, favorite } : item)),
+            prev.map((item) => (item.id === t.id ? { ...item, [action]: result[action] } : item)),
           );
         } finally {
-          favoritePending.current.delete(t.id);
+          flagPending.current.delete(key);
         }
         return;
       }
@@ -1588,11 +1663,15 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
   }
   const tab = tabs.find((x) => x.path === selectedFile),
     activeFileLocation = editor && fileLocation?.projectId === project?.id ? fileLocation : null,
-    visibleThreads = threads.filter(
-      (t) =>
-        (!project || t.project_id === project.id) &&
-        t.title.toLowerCase().includes(search.toLowerCase()),
-    );
+    visibleThreads = threads
+      .filter(
+        (t) =>
+          (!project || t.project_id === project.id) &&
+          t.title.toLowerCase().includes(search.toLowerCase()),
+      )
+      .sort(
+        (a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (b.created ?? 0) - (a.created ?? 0),
+      );
   return (
     <>
       <div
@@ -1654,15 +1733,29 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
             </div>
             <nav className="project-list" aria-label="项目列表">
               {projects.map((p) => (
-                <button
+                <RowMenu
                   key={p.id}
-                  className={`project-item ${p.id === project?.id ? 'selected' : ''}`}
-                  onClick={() => chooseProject(p)}
+                  className="project-row"
+                  label="项目操作"
+                  heading={p.name}
+                  items={[
+                    {
+                      label: '删除项目空间',
+                      icon: Trash2,
+                      danger: true,
+                      action: () => deleteProject(p),
+                    },
+                  ]}
                 >
-                  <Folder size={16} />
-                  <span>{p.name}</span>
-                  {p.id === project?.id && <span className="project-dot" />}
-                </button>
+                  <button
+                    className={`project-item ${p.id === project?.id ? 'selected' : ''}`}
+                    onClick={() => chooseProject(p)}
+                  >
+                    <Folder size={16} />
+                    <span>{p.name}</span>
+                    {p.id === project?.id && <span className="project-dot" />}
+                  </button>
+                </RowMenu>
               ))}
               {listsLoading && <LoadingPlaceholder label="正在读取项目…" variant="list" rows={3} />}{' '}
               {!listsLoading && !projects.length && (
@@ -1678,7 +1771,29 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
             </div>
             <nav className="conversation-list" aria-label="对话列表">
               {visibleThreads.map((t) => (
-                <div key={t.id} className={`thread-row ${t.id === thread?.id ? 'selected' : ''}`}>
+                <RowMenu
+                  key={t.id}
+                  label="对话操作"
+                  heading={t.title}
+                  items={[
+                    {
+                      label: t.pinned ? '取消置顶' : '置顶对话',
+                      icon: t.pinned ? PinOff : Pin,
+                      active: t.pinned,
+                      action: () => threadAction('pinned', t),
+                    },
+                    {
+                      label: t.favorite ? '取消收藏' : '收藏',
+                      icon: Star,
+                      active: t.favorite,
+                      action: () => threadAction('favorite', t),
+                    },
+                    { label: '重命名', icon: Pencil, action: () => threadAction('rename', t) },
+                    { separator: true },
+                    { label: '归档', icon: Archive, action: () => threadAction('archive', t) },
+                  ]}
+                  className={`thread-row ${t.id === thread?.id ? 'selected' : ''}`}
+                >
                   <Tooltip
                     content={
                       <dl className="thread-times">
@@ -1690,7 +1805,11 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                     }
                   >
                     <button onClick={() => chooseThread(t)}>
-                      <MessageSquare size={14} aria-hidden="true" />
+                      {t.pinned ? (
+                        <Pin className="thread-pin" size={14} role="img" aria-label="已置顶" />
+                      ) : (
+                        <MessageSquare size={14} aria-hidden="true" />
+                      )}
                       <span>{t.title}</span>
                       {t.favorite && (
                         <Star
@@ -1722,25 +1841,9 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                       </span>
                     )
                   )}
-                  <RowMenu label="对话操作">
-                    <button onClick={() => threadAction('favorite', t)}>
-                      <Star size={13} className={t.favorite ? 'thread-favorite' : undefined} />
-                      {t.favorite ? '取消收藏' : '收藏'}
-                    </button>
-                    <button onClick={() => threadAction('rename', t)}>
-                      <Pencil size={13} />
-                      重命名
-                    </button>
-                    <button onClick={() => threadAction('archive', t)}>
-                      <Archive size={13} />
-                      归档
-                    </button>
-                  </RowMenu>
-                </div>
+                </RowMenu>
               ))}
-              {listsLoading && (
-                <LoadingPlaceholder label="正在读取对话…" variant="list" rows={5} />
-              )}{' '}
+              {listsLoading && <LoadingPlaceholder label="正在读取对话…" variant="list" rows={5} />}{' '}
               {!listsLoading && !visibleThreads.length && (
                 <p className="sidebar-empty">你的创作，会从这里开始。</p>
               )}
