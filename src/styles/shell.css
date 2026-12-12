@@ -55,6 +55,23 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.thread-title {
+  container-type: inline-size;
+  flex: 1;
+  min-width: 0;
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .thread-row:hover .thread-title > span {
+    display: block;
+    width: max-content;
+    animation: reveal-title 2.6s linear 350ms forwards;
+  }
+  @keyframes reveal-title {
+    to {
+      transform: translateX(min(0px, 100cqw - 100%));
+    }
+  }
+}
 .thread-row > .tooltip-trigger > button > svg {
   color: var(--subtle);
   flex-shrink: 0;
