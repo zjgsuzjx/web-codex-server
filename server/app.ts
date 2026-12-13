@@ -1,9 +1,8 @@
 import TOML from '@iarna/toml';
 import archiver from 'archiver';
-import { textParts } from '../shared/chat/chat-content.ts';
-import { userMessageText } from '../shared/chat/user-message.ts';
-import type { SharedMessage, ShareLink } from '../shared/contracts/share.ts';
-import type { ChatItem, Turn } from '../shared/contracts/protocol.ts';
+import { cleanShares, prepareShare, saveBundle, sendSharedFile } from './chat/share-files.ts';
+import type { ShareLink } from '../shared/contracts/share.ts';
+import type { ChatItem } from '../shared/contracts/protocol.ts';
 import express from 'express';
 import type { ParamsDictionary, Request, Response } from 'express-serve-static-core';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -128,6 +127,7 @@ export async function createApp(options: AppOptions = {}) {
     server = createServer(app),
     wss = new WebSocketServer({ noServer: true, maxPayload: MB + 4096 });
   config.resolveUser = (id) => store.user(id);
+  await cleanShares(config, store);
   const clients = new Map<string, Set<ClientSocket>>(),
     uploads = new Map(),
     uploadLocks = new Set<string>(),
@@ -237,8 +237,12 @@ export async function createApp(options: AppOptions = {}) {
     // Keeping output deltas out of SQLite avoids duplicate unbounded history storage.
     const seq = (eventCounters.get(uid) || 0) + 1;
     eventCounters.set(uid, seq);
-    if (msg.method === 'thread/archived' && tid)
+    if (msg.method === 'thread/archived' && tid) {
       store.run('UPDATE threads SET archived=1 WHERE id=? AND user_id=?', tid, uid);
+      const owner = store.user(uid);
+      if (owner)
+        void mutation(owner, () => cleanShares(config, store, owner.username)).catch(() => {});
+    }
     for (const ws of clients.get(uid) || [])
       send(ws!, { type: 'codex/event', seq, serverTime: Date.now(), event: msg });
     if (t && msg.method === 'turn/completed' && msg.params.turn.status === 'completed')
@@ -718,6 +722,16 @@ export async function createApp(options: AppOptions = {}) {
     store.audit(u.id, 'login');
     await login(res, u);
   });
+  app.get('/api/share/:token/files/:file', (req, res) =>
+    sendSharedFile(
+      config,
+      store,
+      res,
+      req.params.token,
+      req.params.file,
+      req.query.download === '1',
+    ),
+  );
   app.get('/api/share/:token', (req, res) => {
     const row = store.get('SELECT snapshot FROM thread_shares WHERE token=?', req.params.token);
     if (!row) fail(404, '分享不存在或已取消');
@@ -925,6 +939,7 @@ export async function createApp(options: AppOptions = {}) {
           store.db.exec('ROLLBACK');
           throw error;
         }
+        await cleanShares(config, store, u.username);
         const deleted = { projectId: p.id, threadIds: [...ids] };
         for (const ws of clients.get(u.id) || []) send(ws, { type: 'project/deleted', ...deleted });
         res.json(deleted);
@@ -1285,65 +1300,80 @@ export async function createApp(options: AppOptions = {}) {
   app.get('/api/threads/:id/share', (req, res) => {
     res.json(shareLink(store.thread(req.user, req.params.id).id) ?? null);
   });
-  app.delete('/api/threads/:id/share', (req, res) => {
-    store.run(
-      'DELETE FROM thread_shares WHERE thread_id=?',
-      store.thread(req.user, req.params.id).id,
-    );
-    res.json(null);
-  });
-  app.put('/api/threads/:id/share', async (req, res) => {
-    const t = store.thread(req.user, req.params.id);
-    if (t.archived) fail(409, '已归档的对话无法分享');
-    const previous = shareLink(t.id);
-    await codex.resume(req.user, t, threadSettings(settings(JSON.parse(req.user.settings))));
-    const result = await codex.call(req.user, 'thread/read', {
-      threadId: t.id,
-      includeTurns: true,
-    });
-    const messages: SharedMessage[] = [];
-    // Only publish visible prose. Never serialize provider items, tool payloads or attachment metadata.
-    for (const turn of result.thread.turns as Turn[]) {
-      if (turn.status === 'inProgress') fail(409, '请等待当前回复完成后再分享');
-      for (const item of turn.items ?? []) {
-        if (item.type === 'userMessage') {
-          const original = decorateItem(req.user.id, t.id, turn.id, item) as ChatItem;
-          messages.push({ role: 'user', text: userMessageText(original) || '（附件未分享）' });
-        } else if (
-          item.type === 'agentMessage' &&
-          typeof item.text === 'string' &&
-          item.text.trim()
-        ) {
-          messages.push({
-            role: item.phase === 'commentary' ? 'process' : 'answer',
-            text: item.text,
-          });
-        } else if (item.type === 'reasoning' || item.type === 'plan') {
-          const text = item.type === 'reasoning' ? textParts(item.summary) : item.text;
-          if (typeof text === 'string' && text.trim()) messages.push({ role: 'process', text });
+  app.delete('/api/threads/:id/share', async (req, res) =>
+    mutation(req.user, async () => {
+      store.run(
+        'DELETE FROM thread_shares WHERE thread_id=?',
+        store.thread(req.user, req.params.id).id,
+      );
+      await cleanShares(config, store, req.user.username);
+      res.json(null);
+    }),
+  );
+  app.put('/api/threads/:id/share', async (req, res) =>
+    mutation(req.user, async () => {
+      const user = req.user,
+        t = store.thread(user, req.params.id);
+      if (t.archived) fail(409, '已归档的对话无法分享');
+      const previous = shareLink(t.id);
+      await codex.resume(user, t, threadSettings(settings(JSON.parse(user.settings))));
+      const result = await codex.call(user, 'thread/read', { threadId: t.id, includeTurns: true });
+      const { messages, list, total, review } = await prepareShare(
+        config,
+        user,
+        t,
+        result.thread.turns,
+        (turn, item) => decorateItem(user.id, t.id, turn.id, item) as ChatItem,
+      );
+      if ((list.length || review.missing.length) && req.body?.review !== review.review)
+        return res.json(review);
+      const link = {
+        token: previous?.token ?? randomBytes(24).toString('base64url'),
+        updated: Date.now(),
+      };
+      const snapshot = JSON.stringify({ title: t.title, updated: link.updated, messages });
+      if (Buffer.byteLength(snapshot) > 8 * MB) fail(413, '对话文本超过 8 MB，无法分享');
+      const folder = randomUUID();
+      try {
+        if (list.length) {
+          await quota(user, total);
+          // Reserve cleanup before writing. A crash cannot leave an untracked public bundle.
+          store.run('INSERT INTO share_cleanup VALUES(?,?)', folder, user.username);
+          await saveBundle(config, user, list, folder);
         }
+        if (store.thread(user, t.id).archived) fail(409, '对话已归档');
+        store.db.exec('BEGIN IMMEDIATE');
+        try {
+          store.run('DELETE FROM thread_shares WHERE thread_id=?', t.id);
+          store.run(
+            'INSERT INTO thread_shares(thread_id,token,updated,snapshot) VALUES(?,?,?,?)',
+            t.id,
+            link.token,
+            link.updated,
+            snapshot,
+          );
+          if (list.length) {
+            const manifest = list.map(({ file, mime }) => ({ id: file.id, name: file.name, mime }));
+            store.run(
+              'INSERT INTO share_bundles VALUES(?,?,?,?)',
+              t.id,
+              folder,
+              user.username,
+              JSON.stringify(manifest),
+            );
+            store.run('DELETE FROM share_cleanup WHERE folder=?', folder);
+          }
+          store.db.exec('COMMIT');
+        } catch (error) {
+          store.db.exec('ROLLBACK');
+          throw error;
+        }
+      } finally {
+        await cleanShares(config, store, user.username);
       }
-    }
-    if (!messages.length) fail(409, '对话暂无可分享的内容');
-    const current = store.thread(req.user, t.id);
-    if (current.archived || previous?.token !== shareLink(t.id)?.token)
-      fail(409, '分享状态已变化，请重新打开分享窗口');
-    const link = {
-      token: previous?.token ?? randomBytes(24).toString('base64url'),
-      updated: Date.now(),
-    };
-    const snapshot = JSON.stringify({ title: current.title, updated: link.updated, messages });
-    if (Buffer.byteLength(snapshot) > 8 * 1024 * 1024) fail(413, '对话文本超过 8 MB，无法分享');
-    store.run(
-      `INSERT INTO thread_shares(thread_id,token,updated,snapshot) VALUES(?,?,?,?)
-      ON CONFLICT(thread_id) DO UPDATE SET updated=excluded.updated,snapshot=excluded.snapshot`,
-      t.id,
-      link.token,
-      link.updated,
-      snapshot,
-    );
-    res.json(link);
-  });
+      res.json(link);
+    }),
+  );
   app.put('/api/threads/:id/pinned', (req, res) => {
     const t = store.thread(req.user, req.params.id);
     const pinned = req.body?.pinned;

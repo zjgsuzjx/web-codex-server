@@ -19,6 +19,7 @@ export interface WebsiteLinkProps extends React.AnchorHTMLAttributes<HTMLAnchorE
   children?: React.ReactNode;
 }
 export interface MarkdownProps {
+  sharedDownload?: (href: string) => string | undefined;
   text?: string;
   threadId: string;
   onFile: ProtocolCallback;
@@ -69,10 +70,32 @@ const nodeText = (node: {
     : Array.isArray(node)
       ? node.map(nodeText).join('')
       : nodeText(node?.props?.children || '');
-export function Markdown({ text = '', threadId, onFile, notify, onPreview }: MarkdownProps) {
+export function Markdown({
+  text = '',
+  threadId,
+  onFile,
+  notify,
+  onPreview,
+  sharedDownload,
+}: MarkdownProps) {
   const components = useMemo(
     () => ({
       a: ({ node, href, children, ...props }: any) => {
+        if (sharedDownload) {
+          const url = sharedDownload(href);
+          if (url)
+            return (
+              <a className="file-link" href={url} download>
+                <Download size={13} />
+                <span className="file-link-label">{children}</span>
+              </a>
+            );
+          return /^https?:\/\//i.test(href) ? (
+            <WebsiteLink href={href}>{children}</WebsiteLink>
+          ) : (
+            <span>{children}</span>
+          );
+        }
         const local = fileLinkInfo(href),
           image = node.children?.some((child: any) => child.tagName === 'img');
         const label = image ? '打开图片链接' : children;
@@ -137,7 +160,13 @@ export function Markdown({ text = '', threadId, onFile, notify, onPreview }: Mar
         </div>
       ),
       img: ({ node, src, alt }: any) =>
-        src ? (
+        sharedDownload ? (
+          /^https?:\/\//i.test(src) ? (
+            <a href={src} rel="noreferrer" target="_blank">
+              {alt || '查看外部图片'}
+            </a>
+          ) : null
+        ) : src ? (
           <ChatImage src={src} alt={alt || '图片'} onPreview={onPreview} />
         ) : (
           <span className="output-error">图片地址无法预览</span>
@@ -157,18 +186,21 @@ export function Markdown({ text = '', threadId, onFile, notify, onPreview }: Mar
         );
       },
     }),
-    [threadId, onFile, notify, onPreview],
+    [threadId, onFile, notify, onPreview, sharedDownload],
   );
   return (
     <ReactMarkdown
+      skipHtml={!!sharedDownload}
       remarkPlugins={[remarkGfm, remarkReplyFormat]}
       rehypePlugins={[rehypeFileReferences]}
       urlTransform={(url, key) =>
-        key === 'src'
-          ? mediaUrl(url, threadId)
-          : fileLinkInfo(url) || downloadLinkInfo(url, '', threadId)
-            ? url
-            : defaultUrlTransform(url)
+        sharedDownload
+          ? url
+          : key === 'src'
+            ? mediaUrl(url, threadId)
+            : fileLinkInfo(url) || downloadLinkInfo(url, '', threadId)
+              ? url
+              : defaultUrlTransform(url)
       }
       components={components}
     >
