@@ -120,6 +120,11 @@ export function createStore(dataDir: string) {
   const all = <T = ProtocolRecord>(sql: string, ...args: SQLInputValue[]): T[] =>
     db.prepare(sql).all(...args) as T[];
   const run = (sql: string, ...args: SQLInputValue[]) => db.prepare(sql).run(...args);
+  db.exec(`CREATE TABLE IF NOT EXISTS thread_shares(
+    thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    token TEXT UNIQUE NOT NULL, updated INTEGER NOT NULL, snapshot TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS revoke_archived_share AFTER UPDATE OF archived ON threads
+    WHEN NEW.archived=1 BEGIN DELETE FROM thread_shares WHERE thread_id=NEW.id; END;`);
   const user = (id: string) => get<StoredUser | undefined>('SELECT * FROM users WHERE id=?', id);
   const auth = (req: IncomingMessage) => {
     const cookie = req.headers.cookie

@@ -1,4 +1,5 @@
 import PromptInput from '../features/chat/components/PromptInput.tsx';
+import ShareDialog from '../features/chat/components/ShareDialog.tsx';
 import { useChangeVisibility, visibleChanges } from '../features/files/lib/change-visibility.ts';
 import type { Attachment } from '../../shared/contracts/domain.ts';
 interface UploadSelection {
@@ -11,6 +12,7 @@ interface UploadSelection {
 import type { Settings } from '../../shared/contracts/domain.ts';
 import {
   Archive,
+  Share2,
   ArrowRight,
   ArrowUp,
   Check,
@@ -147,6 +149,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     [setUser],
   );
   const dialogs = useActionDialog();
+  const [sharing, setSharing] = useState<Thread | null>(null);
   const flagPending = useRef(new Set<string>());
   const [welcomeVisible, setWelcomeVisible] = useState(true),
     [welcomeError, setWelcomeError] = useState('');
@@ -1625,7 +1628,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
         await dialogs.confirm({
           key: `archive:${t.id}`,
           title: '归档这段对话？',
-          description: '归档后将从最近对话列表中移除。项目文件会保留。',
+          description: '归档后将从最近对话列表中移除，已有分享链接也会失效。项目文件会保留。',
           detail: t.title,
           icon: Archive,
           confirmLabel: '归档对话',
@@ -1788,6 +1791,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                       active: t.favorite,
                       action: () => threadAction('favorite', t),
                     },
+                    { label: '分享对话', icon: Share2, action: () => setSharing(t) },
                     { label: '重命名', icon: Pencil, action: () => threadAction('rename', t) },
                     { separator: true },
                     { label: '归档', icon: Archive, action: () => threadAction('archive', t) },
@@ -1810,7 +1814,9 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                       ) : (
                         <MessageSquare size={14} aria-hidden="true" />
                       )}
-                      <span>{t.title}</span>
+                      <span className="thread-title">
+                        <span>{t.title}</span>
+                      </span>
                       {t.favorite && (
                         <Star
                           size={13}
@@ -2446,6 +2452,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
             </IconButton>
           </div>
         )}
+        {sharing && <ShareDialog thread={sharing} onClose={() => setSharing(null)} />}
         {modal === 'project' && (
           <Modal title="新建项目" onClose={() => setModal(null)}>
             <form

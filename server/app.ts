@@ -1,5 +1,9 @@
 import TOML from '@iarna/toml';
 import archiver from 'archiver';
+import { textParts } from '../shared/chat/chat-content.ts';
+import { userMessageText } from '../shared/chat/user-message.ts';
+import type { SharedMessage, ShareLink } from '../shared/contracts/share.ts';
+import type { ChatItem, Turn } from '../shared/contracts/protocol.ts';
 import express from 'express';
 import type { ParamsDictionary, Request, Response } from 'express-serve-static-core';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -581,7 +585,7 @@ export async function createApp(options: AppOptions = {}) {
     res.set({
       'X-Robots-Tag': 'noindex, nofollow, noarchive',
       'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'same-origin',
+      'Referrer-Policy': req.path.startsWith('/share/') ? 'no-referrer' : 'same-origin',
       'X-Frame-Options': 'DENY',
       'Cache-Control': 'no-store',
       'Content-Security-Policy':
@@ -713,6 +717,11 @@ export async function createApp(options: AppOptions = {}) {
       fail(401, '用户名或密码不正确');
     store.audit(u.id, 'login');
     await login(res, u);
+  });
+  app.get('/api/share/:token', (req, res) => {
+    const row = store.get('SELECT snapshot FROM thread_shares WHERE token=?', req.params.token);
+    if (!row) fail(404, '分享不存在或已取消');
+    res.type('json').send(row.snapshot);
   });
   app.use('/api', (req, res, next) => {
     const authenticated = store.auth(req);
@@ -1267,6 +1276,73 @@ export async function createApp(options: AppOptions = {}) {
   app.get('/api/threads/:id/media', async (req, res) => {
     const t = store.thread(req.user, req.params.id);
     sendImage(req, res, await readMedia(config, req.user, t, req.query.path as string));
+  });
+  const shareLink = (id: string) =>
+    store.get<ShareLink | undefined>(
+      'SELECT token,updated FROM thread_shares WHERE thread_id=?',
+      id,
+    );
+  app.get('/api/threads/:id/share', (req, res) => {
+    res.json(shareLink(store.thread(req.user, req.params.id).id) ?? null);
+  });
+  app.delete('/api/threads/:id/share', (req, res) => {
+    store.run(
+      'DELETE FROM thread_shares WHERE thread_id=?',
+      store.thread(req.user, req.params.id).id,
+    );
+    res.json(null);
+  });
+  app.put('/api/threads/:id/share', async (req, res) => {
+    const t = store.thread(req.user, req.params.id);
+    if (t.archived) fail(409, '已归档的对话无法分享');
+    const previous = shareLink(t.id);
+    await codex.resume(req.user, t, threadSettings(settings(JSON.parse(req.user.settings))));
+    const result = await codex.call(req.user, 'thread/read', {
+      threadId: t.id,
+      includeTurns: true,
+    });
+    const messages: SharedMessage[] = [];
+    // Only publish visible prose. Never serialize provider items, tool payloads or attachment metadata.
+    for (const turn of result.thread.turns as Turn[]) {
+      if (turn.status === 'inProgress') fail(409, '请等待当前回复完成后再分享');
+      for (const item of turn.items ?? []) {
+        if (item.type === 'userMessage') {
+          const original = decorateItem(req.user.id, t.id, turn.id, item) as ChatItem;
+          messages.push({ role: 'user', text: userMessageText(original) || '（附件未分享）' });
+        } else if (
+          item.type === 'agentMessage' &&
+          typeof item.text === 'string' &&
+          item.text.trim()
+        ) {
+          messages.push({
+            role: item.phase === 'commentary' ? 'process' : 'answer',
+            text: item.text,
+          });
+        } else if (item.type === 'reasoning' || item.type === 'plan') {
+          const text = item.type === 'reasoning' ? textParts(item.summary) : item.text;
+          if (typeof text === 'string' && text.trim()) messages.push({ role: 'process', text });
+        }
+      }
+    }
+    if (!messages.length) fail(409, '对话暂无可分享的内容');
+    const current = store.thread(req.user, t.id);
+    if (current.archived || previous?.token !== shareLink(t.id)?.token)
+      fail(409, '分享状态已变化，请重新打开分享窗口');
+    const link = {
+      token: previous?.token ?? randomBytes(24).toString('base64url'),
+      updated: Date.now(),
+    };
+    const snapshot = JSON.stringify({ title: current.title, updated: link.updated, messages });
+    if (Buffer.byteLength(snapshot) > 8 * 1024 * 1024) fail(413, '对话文本超过 8 MB，无法分享');
+    store.run(
+      `INSERT INTO thread_shares(thread_id,token,updated,snapshot) VALUES(?,?,?,?)
+      ON CONFLICT(thread_id) DO UPDATE SET updated=excluded.updated,snapshot=excluded.snapshot`,
+      t.id,
+      link.token,
+      link.updated,
+      snapshot,
+    );
+    res.json(link);
   });
   app.put('/api/threads/:id/pinned', (req, res) => {
     const t = store.thread(req.user, req.params.id);

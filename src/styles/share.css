@@ -1,0 +1,221 @@
+.share-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 24px;
+  gap: 12px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.share-controls p,
+.share-controls small {
+  color: var(--muted);
+  line-height: 1.7;
+}
+.share-controls [role='alert'],
+.share-actions button:first-child:not(.primary, .secondary) {
+  color: var(--danger);
+}
+.share-actions,
+.share-url,
+.share-url a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.share-actions {
+  margin-top: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.share-actions button:first-child:not(.primary, .secondary) {
+  margin-right: auto;
+}
+.share-url {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--panel);
+}
+.share-url input {
+  background: none;
+  border: 0;
+  color: inherit;
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+}
+.share-url a {
+  color: var(--accent);
+  padding: 4px;
+}
+.share-page {
+  --accent: #0b7768;
+  --line: #dce9e5;
+  --muted: #5b716d;
+  --subtle: #9ebbb3;
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  color: #18312f;
+  background:
+    radial-gradient(ellipse 70% 430px at 24% 0%, #dcf6ea, transparent),
+    radial-gradient(ellipse 50% 350px at 90% 0%, #e4f1fb, transparent), #fbfdfc;
+  font-size: 16px;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.share-page header,
+.share-page footer,
+.share-page header span,
+.share-page section b,
+.share-page summary,
+.share-page footer button,
+.share-intro div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.share-page header,
+.share-page footer {
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 13px;
+}
+.share-page header {
+  max-width: 1160px;
+  margin: auto;
+  padding: 23px clamp(20px, 5vw, 64px);
+}
+.share-page header span:first-child {
+  color: #134f45;
+  font-size: 18px;
+  letter-spacing: -0.6px;
+  font-weight: 650;
+}
+.share-page main {
+  width: min(740px, calc(100% - 40px));
+  margin: clamp(30px, 7vh, 84px) auto 0;
+  display: block;
+  height: auto;
+  overflow: visible;
+}
+.share-intro {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 32px;
+  margin-bottom: 40px;
+}
+.share-intro div {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 2px;
+  color: var(--accent);
+}
+.share-intro i {
+  width: 26px;
+  height: 1px;
+  background: #87bcb1;
+}
+.share-intro h1 {
+  font-size: clamp(27px, 4vw, 40px);
+  line-height: 1.35;
+  letter-spacing: -0.03em;
+  margin: 12px 0 16px;
+}
+.share-intro time,
+.share-page summary {
+  font-size: 14px;
+  color: var(--muted);
+}
+.share-page section b {
+  font-size: 14px;
+  color: var(--accent);
+  margin-bottom: 9px;
+}
+.share-question {
+  margin: 42px 0 24px auto;
+  padding: 17px 23px;
+  width: fit-content;
+  max-width: 92%;
+  background: #e4f4ee;
+  border-radius: 22px 22px 4px 22px;
+}
+.share-question p {
+  white-space: pre-wrap;
+}
+.share-page details {
+  margin: 20px 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+.share-page summary {
+  width: fit-content;
+  padding: 5px 0;
+}
+.share-page summary:hover {
+  color: var(--accent);
+}
+.share-page details[open] summary svg {
+  transform: rotate(90deg);
+}
+.share-page details .markdown {
+  border-left: 2px solid #c5e5dc;
+  padding: 6px 0 6px 18px;
+  margin-left: 7px;
+}
+.share-page .markdown > :last-child {
+  margin-bottom: 0;
+}
+.share-page .markdown :is(h1, h2, h3, h4) {
+  font-size: 1.15em;
+  margin: 1.2em 0 0.45em;
+}
+.share-page .markdown pre {
+  background: #172e30;
+  color: #e6f8f4;
+  border-radius: 14px;
+  padding: 18px;
+  overflow: auto;
+  line-height: 1.65;
+}
+.share-page .markdown code {
+  font: 0.9em var(--font-code);
+}
+.share-page .markdown :not(pre) > code {
+  background: #eef3f2;
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.share-page footer {
+  margin-top: 60px;
+  border-top: 1px solid var(--line);
+  padding: 24px 0 50px;
+}
+.share-page footer button {
+  color: var(--accent);
+}
+@media (max-width: 800px) {
+  .share-controls {
+    padding: 20px;
+  }
+}
+@media (max-width: 540px) {
+  .share-page {
+    font-size: 15px;
+  }
+  .share-question {
+    padding: 14px 18px;
+  }
+  .share-actions {
+    gap: 6px;
+  }
+}
+@media (max-width: 380px) {
+  .share-actions:has(.secondary + .primary) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .share-actions .primary {
+    grid-column: 1 / -1;
+  }
+}
