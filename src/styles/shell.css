@@ -64,7 +64,7 @@
   .thread-row:hover .thread-title > span {
     display: block;
     width: max-content;
-    animation: reveal-title 2.6s linear 350ms forwards;
+    animation: reveal-title 1.04s linear 350ms forwards;
   }
   @keyframes reveal-title {
     to {

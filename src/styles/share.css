@@ -1,5 +1,7 @@
 .share-controls {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 24px;
   gap: 12px;
   font-size: 14px;
   overflow-wrap: anywhere;
@@ -192,6 +194,11 @@
 .share-page footer button {
   color: var(--accent);
 }
+@media (max-width: 800px) {
+  .share-controls {
+    padding: 20px;
+  }
+}
 @media (max-width: 540px) {
   .share-page {
     font-size: 15px;
@@ -201,5 +208,14 @@
   }
   .share-actions {
     gap: 6px;
+  }
+}
+@media (max-width: 380px) {
+  .share-actions:has(.secondary + .primary) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .share-actions .primary {
+    grid-column: 1 / -1;
   }
 }
