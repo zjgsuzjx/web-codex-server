@@ -123,6 +123,12 @@ export function createStore(dataDir: string) {
   db.exec(`CREATE TABLE IF NOT EXISTS thread_shares(
     thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
     token TEXT UNIQUE NOT NULL, updated INTEGER NOT NULL, snapshot TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS share_bundles(
+      thread_id TEXT PRIMARY KEY REFERENCES thread_shares(thread_id) ON DELETE CASCADE,
+      folder TEXT UNIQUE NOT NULL, username TEXT NOT NULL, manifest TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS share_cleanup(folder TEXT PRIMARY KEY, username TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS discard_share_files AFTER DELETE ON share_bundles
+    BEGIN INSERT OR IGNORE INTO share_cleanup VALUES(OLD.folder, OLD.username); END;
     CREATE TRIGGER IF NOT EXISTS revoke_archived_share AFTER UPDATE OF archived ON threads
     WHEN NEW.archived=1 BEGIN DELETE FROM thread_shares WHERE thread_id=NEW.id; END;`);
   const user = (id: string) => get<StoredUser | undefined>('SELECT * FROM users WHERE id=?', id);

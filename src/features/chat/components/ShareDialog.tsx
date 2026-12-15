@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import { Share2, Copy, Check, ExternalLink } from 'lucide-react';
 import Modal from '../../../components/ui/Modal.tsx';
 import { api } from '../../../lib/api.ts';
-import type { ShareLink } from '../../../../shared/contracts/share.ts';
+import type { ShareLink, ShareReview } from '../../../../shared/contracts/share.ts';
+import { formatBytes } from '../../../../shared/resources/usage.ts';
 import type { Thread } from '../../../../shared/contracts/domain.ts';
 
 export default function ShareDialog({ thread, onClose }: { thread: Thread; onClose: () => void }) {
   const endpoint = '/threads/' + encodeURIComponent(thread.id) + '/share';
   const [link, setLink] = useState<ShareLink | null>(),
+    [review, setReview] = useState<ShareReview>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [copied, setCopied] = useState(false);
@@ -17,7 +19,17 @@ export default function ShareDialog({ thread, onClose }: { thread: Thread; onClo
     setError('');
     setCopied(false);
     try {
-      setLink(await api<ShareLink | null>(endpoint, { method }));
+      const result = await api<ShareLink | ShareReview | null>(endpoint, {
+        method,
+        body: method === 'PUT' ? { review: review?.review } : undefined,
+      });
+      if (result && 'review' in result) {
+        if (review) setError('文件清单已变化，请重新确认。');
+        setReview(result);
+        return;
+      }
+      setReview(undefined);
+      setLink(result);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -39,8 +51,22 @@ export default function ShareDialog({ thread, onClose }: { thread: Thread; onClo
         <p>
           任何拿到链接的人都能查看标题、提问、回复和已有的思考摘要与进度说明。请先检查文字中是否有敏感信息。
         </p>
-        <p>不含附件、图片或工具日志。后续消息需手动更新才会公开。</p>
-        {link && (
+        <p>访客可下载分享中的附件、图片和生成文件。后续消息和文件变动需手动更新才会公开。</p>
+        {review && (
+          <div className="share-review" role="status">
+            <strong>确认公开以下文件（{review.files.length}）</strong>
+            {review.files.map((file, index) => (
+              <div key={index}>
+                <span>{file.name}</span>
+                <small>{formatBytes(file.size)}</small>
+              </div>
+            ))}
+            {review.missing.length > 0 && (
+              <p>以下文件不可用，将跳过：{review.missing.join('、')}</p>
+            )}
+          </div>
+        )}
+        {link && !review && (
           <>
             <div className="share-url">
               <input
@@ -58,10 +84,23 @@ export default function ShareDialog({ thread, onClose }: { thread: Thread; onClo
         )}
         {error && <p role="alert">{error}</p>}
         <div className="share-actions">
-          {link && (
-            <button disabled={busy} onClick={() => request('DELETE')}>
-              取消分享
+          {review ? (
+            <button
+              className="secondary"
+              disabled={busy}
+              onClick={() => {
+                setReview(undefined);
+                setError('');
+              }}
+            >
+              返回
             </button>
+          ) : (
+            link && (
+              <button disabled={busy} onClick={() => request('DELETE')}>
+                取消分享
+              </button>
+            )
           )}
           {link === undefined ? (
             <button className="secondary" disabled={busy} onClick={() => request('GET')}>
@@ -69,14 +108,22 @@ export default function ShareDialog({ thread, onClose }: { thread: Thread; onClo
             </button>
           ) : (
             <button
-              className={link ? 'secondary' : 'primary full'}
+              className={review ? 'primary' : link ? 'secondary' : 'primary full'}
               disabled={busy}
               onClick={() => request('PUT')}
             >
-              {busy ? '处理中…' : link ? '更新内容' : '创建分享链接'}
+              {busy
+                ? '处理中…'
+                : review
+                  ? link
+                    ? '确认更新'
+                    : '确认分享'
+                  : link
+                    ? '更新内容'
+                    : '创建分享链接'}
             </button>
           )}
-          {link && (
+          {link && !review && (
             <button
               className="primary"
               disabled={busy}
