@@ -242,14 +242,12 @@ export default function SharePage() {
           aria-label="回到开头"
           title="回到开头"
           onClick={(e) =>
-            e.currentTarget
-              .closest('.share-page')
-              ?.scrollTo({
-                top: 0,
-                behavior: matchMedia('(prefers-reduced-motion: reduce)').matches
-                  ? 'instant'
-                  : 'smooth',
-              })
+            e.currentTarget.closest('.share-page')?.scrollTo({
+              top: 0,
+              behavior: matchMedia('(prefers-reduced-motion: reduce)').matches
+                ? 'instant'
+                : 'smooth',
+            })
           }
         >
           <ArrowUp size={18} />
