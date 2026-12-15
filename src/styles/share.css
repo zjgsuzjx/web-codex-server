@@ -94,7 +94,6 @@
 .share-brand,
 .share-page > header button,
 .share-page footer,
-.share-page footer button,
 .shared-download {
   display: flex;
   align-items: center;
@@ -224,8 +223,46 @@
   padding: 22px 0;
   margin-top: 42px;
 }
-.share-page footer button {
+.share-page,
+.share-review,
+.share-controls {
+  --share-thumb: color-mix(in srgb, var(--accent) 42%, var(--bg));
+  scrollbar-width: thin;
+  scrollbar-color: var(--share-thumb) var(--panel);
+}
+:is(.share-page, .share-review, .share-controls)::-webkit-scrollbar {
+  display: block;
+  width: 9px;
+  height: 9px;
+  background: var(--panel);
+}
+:is(.share-page, .share-review, .share-controls)::-webkit-scrollbar-thumb {
+  background: var(--share-thumb);
+  border-radius: 8px;
+  border: 2px solid var(--panel);
+}
+.share-controls {
+  overflow-y: auto;
+  min-height: 0;
+}
+.share-top {
+  position: fixed;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
   color: var(--accent);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  box-shadow: 0 3px 14px rgb(30 82 160 / 14%);
+  z-index: 6;
+}
+.share-top:hover {
+  background: var(--ui-selected);
+  border-color: var(--accent);
 }
 .share-notice {
   position: fixed;
