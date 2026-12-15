@@ -59,15 +59,19 @@ export default function SharePage() {
     fetch('/api/share/' + token, { credentials: 'omit' })
       .then(async (response) => {
         if (!response.ok) {
-          setError(response.status === 404 ? '分享不存在或已取消' : '暂时无法读取对话，请刷新重试');
+          setError(
+            response.status === 404 ? '分享不存在或已取消' : '暂时无法读取分享内容，请刷新重试',
+          );
           return;
         }
         const data: SharedChat = await response.json();
         document.title = data.title + ' · Starvalley';
         setChat(data);
       })
-      .catch(() => setError('暂时无法读取对话，请刷新重试'));
+      .catch(() => setError('暂时无法读取分享内容，请刷新重试'));
   }, [token]);
+  const answer = chat?.scope === 'answer';
+  const [scrolled, setScrolled] = useState(false);
   const files = [
     ...new Map(
       chat?.messages.flatMap((m) => m.files ?? []).map((file) => [file.id, file]),
@@ -135,7 +139,7 @@ export default function SharePage() {
     );
   }
   return (
-    <div className="share-page">
+    <div className="share-page" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 64)}>
       <header>
         <div>
           <a href="/" className="share-brand">
@@ -156,7 +160,7 @@ export default function SharePage() {
       </header>
       <main>
         {!chat ? (
-          <p role="status">{error || '正在读取对话…'}</p>
+          <p role="status">{error || '正在读取分享内容…'}</p>
         ) : (
           <>
             <div className="share-intro">
@@ -167,7 +171,10 @@ export default function SharePage() {
                   month: 'long',
                   day: 'numeric',
                 })}{' '}
-                分享 · {chat.messages.filter((m) => m.role === 'user').length} 次提问
+                分享 ·{' '}
+                {answer
+                  ? '单条回答'
+                  : chat.messages.filter((m) => m.role === 'user').length + ' 次提问'}
               </time>
             </div>
             {groupMessages(chat.messages).map((group, index) => {
@@ -225,16 +232,29 @@ export default function SharePage() {
                 </article>
               );
             })}
-            <footer>
-              对话结束
-              <button onClick={(e) => e.currentTarget.closest('.share-page')?.scrollTo(0, 0)}>
-                回到顶部
-                <ArrowUp size={14} />
-              </button>
-            </footer>
+            <footer>{answer ? '回答结束' : '对话结束'}</footer>
           </>
         )}
       </main>
+      {scrolled && (
+        <button
+          className="share-top"
+          aria-label="回到开头"
+          title="回到开头"
+          onClick={(e) =>
+            e.currentTarget
+              .closest('.share-page')
+              ?.scrollTo({
+                top: 0,
+                behavior: matchMedia('(prefers-reduced-motion: reduce)').matches
+                  ? 'instant'
+                  : 'smooth',
+              })
+          }
+        >
+          <ArrowUp size={18} />
+        </button>
+      )}
       {notice && (
         <div className="share-notice" role="status">
           {notice}

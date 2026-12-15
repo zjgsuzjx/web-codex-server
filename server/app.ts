@@ -1292,30 +1292,34 @@ export async function createApp(options: AppOptions = {}) {
     const t = store.thread(req.user, req.params.id);
     sendImage(req, res, await readMedia(config, req.user, t, req.query.path as string));
   });
-  const shareLink = (id: string) =>
+  // The empty key is reserved for whole conversations.
+  const shareLink = (id: string, turnId: string) =>
     store.get<ShareLink | undefined>(
-      'SELECT token,updated FROM thread_shares WHERE thread_id=?',
+      'SELECT token,updated FROM thread_shares WHERE thread_id=? AND turn_id=?',
       id,
+      turnId,
     );
-  app.get('/api/threads/:id/share', (req, res) => {
-    res.json(shareLink(store.thread(req.user, req.params.id).id) ?? null);
+  app.get('/api/threads/:id/share{/answers/:turnId}', (req, res) => {
+    res.json(shareLink(store.thread(req.user, req.params.id).id, req.params.turnId ?? '') ?? null);
   });
-  app.delete('/api/threads/:id/share', async (req, res) =>
+  app.delete('/api/threads/:id/share{/answers/:turnId}', async (req, res) =>
     mutation(req.user, async () => {
       store.run(
-        'DELETE FROM thread_shares WHERE thread_id=?',
+        'DELETE FROM thread_shares WHERE thread_id=? AND turn_id=?',
         store.thread(req.user, req.params.id).id,
+        req.params.turnId ?? '',
       );
       await cleanShares(config, store, req.user.username);
       res.json(null);
     }),
   );
-  app.put('/api/threads/:id/share', async (req, res) =>
+  app.put('/api/threads/:id/share{/answers/:turnId}', async (req, res) =>
     mutation(req.user, async () => {
       const user = req.user,
         t = store.thread(user, req.params.id);
       if (t.archived) fail(409, '已归档的对话无法分享');
-      const previous = shareLink(t.id);
+      const turnId = req.params.turnId ?? '';
+      const previous = shareLink(t.id, turnId);
       await codex.resume(user, t, threadSettings(settings(JSON.parse(user.settings))));
       const result = await codex.call(user, 'thread/read', { threadId: t.id, includeTurns: true });
       const { messages, list, total, review } = await prepareShare(
@@ -1324,6 +1328,7 @@ export async function createApp(options: AppOptions = {}) {
         t,
         result.thread.turns,
         (turn, item) => decorateItem(user.id, t.id, turn.id, item) as ChatItem,
+        turnId,
       );
       if ((list.length || review.missing.length) && req.body?.review !== review.review)
         return res.json(review);
@@ -1331,7 +1336,12 @@ export async function createApp(options: AppOptions = {}) {
         token: previous?.token ?? randomBytes(24).toString('base64url'),
         updated: Date.now(),
       };
-      const snapshot = JSON.stringify({ title: t.title, updated: link.updated, messages });
+      const snapshot = JSON.stringify({
+        title: turnId ? 'Codex 的回答' : t.title,
+        scope: turnId ? 'answer' : 'thread',
+        updated: link.updated,
+        messages,
+      });
       if (Buffer.byteLength(snapshot) > 8 * MB) fail(413, '对话文本超过 8 MB，无法分享');
       const folder = randomUUID();
       try {
@@ -1344,10 +1354,11 @@ export async function createApp(options: AppOptions = {}) {
         if (store.thread(user, t.id).archived) fail(409, '对话已归档');
         store.db.exec('BEGIN IMMEDIATE');
         try {
-          store.run('DELETE FROM thread_shares WHERE thread_id=?', t.id);
+          store.run('DELETE FROM thread_shares WHERE thread_id=? AND turn_id=?', t.id, turnId);
           store.run(
-            'INSERT INTO thread_shares(thread_id,token,updated,snapshot) VALUES(?,?,?,?)',
+            'INSERT INTO thread_shares(thread_id,turn_id,token,updated,snapshot) VALUES(?,?,?,?,?)',
             t.id,
+            turnId,
             link.token,
             link.updated,
             snapshot,
@@ -1356,7 +1367,7 @@ export async function createApp(options: AppOptions = {}) {
             const manifest = list.map(({ file, mime }) => ({ id: file.id, name: file.name, mime }));
             store.run(
               'INSERT INTO share_bundles VALUES(?,?,?,?)',
-              t.id,
+              link.token,
               folder,
               user.username,
               JSON.stringify(manifest),

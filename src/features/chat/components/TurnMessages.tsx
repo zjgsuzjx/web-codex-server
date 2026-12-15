@@ -5,6 +5,7 @@ import {
   File,
   LoaderCircle,
   RefreshCw,
+  Share2,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -23,6 +24,7 @@ import chatgptLogo from '../../../assets/chatgpt-logo.svg';
 import IconButton from '../../../components/ui/IconButton.tsx';
 import { GeneratedImage, Markdown, ToolOutput } from './ChatOutput.tsx';
 export interface MessageProps {
+  onShare?: () => void;
   item: ChatItem;
   onFile: ProtocolCallback;
   notify: (message: string, error?: boolean) => void;
@@ -31,6 +33,7 @@ export interface MessageProps {
   userMessage?: Omit<UserMessageProps, 'item' | 'notify' | 'onAttachment'>;
 }
 export interface TurnMessagesProps {
+  onShare?: () => void;
   turn: Turn;
   onFile: ProtocolCallback;
   notify: (message: string, error?: boolean) => void;
@@ -43,7 +46,15 @@ export interface TurnMessagesProps {
   onEditStart?: () => void;
 }
 
+function ShareAnswer({ onShare }: { onShare: () => void }) {
+  return (
+    <IconButton title="分享回答" onClick={onShare}>
+      <Share2 size={14} />
+    </IconButton>
+  );
+}
 const Message = memo(function Message({
+  onShare,
   item,
   onFile,
   notify,
@@ -94,6 +105,7 @@ const Message = memo(function Message({
               >
                 <Copy size={14} />
               </IconButton>
+              {onShare && <ShareAnswer onShare={onShare} />}
             </div>
           )}
         </div>
@@ -251,6 +263,7 @@ const Message = memo(function Message({
   );
 });
 export const TurnMessages = memo(function TurnMessages({
+  onShare,
   turn,
   onFile,
   notify,
@@ -266,9 +279,13 @@ export const TurnMessages = memo(function TurnMessages({
     done = turn.status !== 'inProgress';
   const process = isProcessItem;
   const thoughts = items.filter(process);
+  const lastText = done
+    ? items.findLast((item) => item.type === 'agentMessage' && !process(item) && item.text)
+    : undefined;
   const render = (item: ChatItem) => (
     <Message
       key={item.id}
+      onShare={item === lastText ? onShare : undefined}
       item={item}
       onFile={onFile}
       notify={notify}
@@ -301,6 +318,11 @@ export const TurnMessages = memo(function TurnMessages({
         </details>
       )}
       {after.map(render)}
+      {!lastText && after.length > 0 && onShare && (
+        <div className="message-actions">
+          <ShareAnswer onShare={onShare} />
+        </div>
+      )}
       <ChangeSummary turn={turn} threadId={threadId} onReview={onReview} />
     </>
   );
