@@ -12,18 +12,7 @@ import type { LiveSocket } from '../../../lib/socket.ts';
 import IconButton from '../../../components/ui/IconButton.tsx';
 import Tooltip from '../../../components/ui/Tooltip.tsx';
 
-type Shortcut = { name: string; text: string };
-export const shortcutKey = (userId: string) => `composer:shortcuts:${userId}`;
-export function readShortcuts(userId: string): Shortcut[] {
-  try {
-    const value = JSON.parse(localStorage.getItem(shortcutKey(userId)) || '[]');
-    return Array.isArray(value)
-      ? value.filter((x) => typeof x?.name === 'string' && typeof x?.text === 'string')
-      : [];
-  } catch {
-    return [];
-  }
-}
+import { loadShortcuts } from '../../../lib/shortcuts.ts';
 interface Item {
   id: string;
   name: string;
@@ -61,21 +50,33 @@ export default function PromptInput({
     if (!mode) return;
     let cancelled = false;
     setItems([]);
-    setLoading(false);
+    setLoading(true);
     setLoadError('');
     if (mode === '/') {
-      setItems(
-        readShortcuts(userId).map((x) => ({
-          id: x.name,
-          name: x.name,
-          description: x.text,
-          text: x.text,
-          kind: '快捷指令',
-        })),
-      );
-      return;
+      loadShortcuts(userId)
+        .then(({ doc, warning }) => {
+          if (cancelled) return;
+          setLoading(false);
+          setLoadError(warning);
+          setItems(
+            doc.items.map((x) => ({
+              id: x.name,
+              name: x.name,
+              description: x.text,
+              text: x.text,
+              kind: '快捷指令',
+            })),
+          );
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setLoading(false);
+          setLoadError('关闭后重新输入 / 重试');
+        });
+      return () => {
+        cancelled = true;
+      };
     }
-    setLoading(true);
     Promise.allSettled([
       socket.call('skills/list', {}),
       socket.call('mcpServerStatus/list', { limit: 100 }),
@@ -220,22 +221,31 @@ export default function PromptInput({
                 </Tooltip>
               );
             })}
+            {mode === '/' && filtered.length > 0 && loadError && (
+              <div className="prompt-empty" role="status">
+                {loadError}
+              </div>
+            )}
             {!filtered.length && (
               <div className="prompt-empty" role="status">
                 {loading ? <LoaderCircle size={19} className="spin" /> : <Search size={19} />}
                 <strong>
                   {loading
-                    ? '正在读取工具与技能'
+                    ? mode === '/'
+                      ? '正在读取快捷指令'
+                      : '正在读取工具与技能'
                     : items.length
                       ? '没有找到匹配项'
                       : mode === '/'
-                        ? '暂无快捷指令'
+                        ? loadError
+                          ? '快捷指令加载异常'
+                          : '暂无快捷指令'
                         : loadError
                           ? '工具与技能加载失败'
                           : '暂无可用工具与技能'}
                 </strong>
                 {!loading && loadError && <span>{loadError}</span>}
-                {!items.length && mode === '/' && onManage && (
+                {!loading && !loadError && !items.length && mode === '/' && onManage && (
                   <button
                     type="button"
                     className="secondary"

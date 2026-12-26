@@ -2,6 +2,7 @@ import type { Express } from 'express';
 import type { createStore } from '../db/store.ts';
 import { fail } from '../files/files.ts';
 import { validateMemo } from '../../shared/workspace/memo.ts';
+import { validateShortcuts } from '../../shared/workspace/shortcuts.ts';
 import { createNotifications } from './notifications.ts';
 
 export function workspaceRoutes(
@@ -10,6 +11,41 @@ export function workspaceRoutes(
   notify: (uid?: string) => void = () => {},
 ) {
   const notifications = createNotifications(store);
+  app.get('/api/shortcuts', (req, res) => {
+    const userId = req.user.id;
+    const row = store.get('SELECT content,version FROM user_shortcuts WHERE user_id=?', userId);
+    res
+      .set('Cache-Control', 'no-store')
+      .json({ userId, items: row ? JSON.parse(row.content) : [], version: row?.version ?? 0 });
+  });
+  app.put('/api/shortcuts', (req, res) => {
+    const userId = req.user.id;
+    const { version, items: input } = req.body ?? {};
+    if (req.body?.userId !== userId) fail(403, '登录账号已更改，请刷新页面。');
+    if (!Number.isSafeInteger(version) || version < 0) fail(400, '指令版本无效');
+    let items;
+    try {
+      items = validateShortcuts(input);
+    } catch (error) {
+      fail(400, (error as Error).message);
+    }
+    const content = JSON.stringify(items);
+    const result =
+      version === 0
+        ? store.run(
+            'INSERT INTO user_shortcuts(user_id,content,version) VALUES(?,?,1) ON CONFLICT(user_id) DO NOTHING',
+            userId,
+            content,
+          )
+        : store.run(
+            'UPDATE user_shortcuts SET content=?,version=version+1 WHERE user_id=? AND version=?',
+            content,
+            userId,
+            version,
+          );
+    if (!result.changes) fail(409, '快捷指令已在其他页面更新，请重新打开设置后再试。');
+    res.json({ userId, items, version: version + 1 });
+  });
   app.get('/api/memo', (req, res) => {
     const row = store.get('SELECT * FROM user_memos WHERE user_id=?', req.user.id);
     res.json(

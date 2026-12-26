@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server/index.ts';
 import { createStore } from '../server/db/store.ts';
+import { loadShortcuts } from '../src/lib/shortcuts.ts';
 import { memoMarkdown, validateMemo, MEMO_LIMIT } from '../shared/workspace/memo.ts';
 
 test('memo format validation bounds structure and exports safe Markdown', () => {
@@ -39,6 +40,58 @@ test('memos and website notifications enforce sessions, ownership, concurrency a
   try {
     const owner = await register('owner'), user = await register('member'), admin = await register('manager');
     instance.store.run("UPDATE users SET role='admin' WHERE id=?", admin.id);
+    await t.test('account shortcuts persist, isolate users and reject stale writes', async () => {
+      const items = [{ name: '审查', text: 'review\ncode' }];
+      const put = (version, list = items, session = owner) =>
+        request('/shortcuts', session, 'PUT', { userId: owner.id, items: list, version });
+      assert.equal((await request('/shortcuts')).status, 401);
+      assert.equal((await put(1)).status, 409);
+      assert.equal((await put(0, items, user)).status, 403);
+      for (const invalid of [null, [...items, ...items], [{name:'a b', text:'x'}], [{name:'a',text:' '}]] )
+        assert.equal((await put(0, invalid)).status, 400);
+      assert.equal((await put(0)).data.version, 1);
+      assert.equal((await put(0, [])).status, 409);
+      assert.deepEqual((await request('/shortcuts', user)).data.items, []);
+      const reopened = createStore(dir);
+      try {
+        assert.deepEqual(JSON.parse(reopened.get('SELECT content FROM user_shortcuts WHERE user_id=?', owner.id).content), items);
+      } finally { reopened.db.close(); }
+      assert.equal((await put(1, [])).data.version, 2);
+      assert.equal((await put(1)).status, 409);
+      assert.deepEqual((await request('/shortcuts', owner)).data.items, []);
+    });
+    await t.test('legacy shortcuts merge once, retaining conflicts and failed imports', async t => {
+      const key = 'composer:shortcuts:' + owner.id;
+      const cloud = [{name:'run', text:'cloud'}, {name:'same',text:'both'}];
+      await request('/shortcuts', owner, 'PUT', {userId:owner.id, items:cloud, version:2});
+      const raw = JSON.stringify([{name:'run',text:'local'},cloud[1],{name:'run-2',text:'reserved'}]);
+      const storage = new Map([[key,raw]]);
+      const previous = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+      Object.defineProperty(globalThis,'localStorage',{ configurable:true,value:{
+        getItem:k=>storage.get(k), removeItem:k=>storage.delete(k)
+      }});
+      t.after(()=>{
+        if(previous) Object.defineProperty(globalThis,'localStorage',previous);
+        else delete globalThis.localStorage;
+      });
+      const originalFetch = globalThis.fetch;
+      let fail = true;
+      t.mock.method(globalThis,'fetch',(url,options)=>{
+        if(fail && options.method==='PUT') throw new Error('offline');
+        return originalFetch(base+url,{...options,headers:{...options.headers,Origin:base,Cookie:owner.cookie,'X-CSRF-Token':owner.csrf}});
+      });
+      await assert.rejects(loadShortcuts(user.id));
+      assert.ok((await loadShortcuts(owner.id)).warning);
+      assert.equal(storage.get(key),raw);
+      fail = false;
+      const result = await loadShortcuts(owner.id);
+      assert.deepEqual(result.doc.items,[...cloud,{name:'run-3',text:'local'},{name:'run-2',text:'reserved'}]);
+      assert.equal(storage.has(key),false);
+      storage.set(key,raw);
+      assert.deepEqual(await loadShortcuts(owner.id),result);
+      assert.equal(storage.has(key),false);
+      assert.deepEqual(await loadShortcuts(owner.id),result);
+    });
     await t.test('memo is private, survives reopen and rejects stale or invalid writes', async () => {
       assert.equal((await request('/memo')).status, 401);
       assert.deepEqual((await request('/memo', owner)).data, { nodes: [], version: 0, updated: null });
