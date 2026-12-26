@@ -252,6 +252,39 @@ async function openTarget(target: string, flags: string) {
   }
   return { handle, stat: st };
 }
+// The caller keeps the parent anchor open. Bound reads to the observed size
+// even if a concurrent tool keeps appending to the destination.
+export async function matchesUpload(target: string, size: number, digest: string) {
+  const { handle, stat } = await openTarget(target, 'r');
+  try {
+    if (stat.size !== size) return false;
+    const hash = createHash('sha256');
+    const buffer = Buffer.alloc(Math.min(size, 128 * 1024));
+    for (let offset = 0; offset < size; ) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        0,
+        Math.min(buffer.length, size - offset),
+        offset,
+      );
+      if (!bytesRead) return false;
+      hash.update(buffer.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+    if (hash.digest('hex') !== digest) return false;
+    const current = await fs.lstat(target);
+    return (
+      current.isFile() &&
+      current.dev === stat.dev &&
+      current.ino === stat.ino &&
+      current.size === size &&
+      current.ctimeMs === stat.ctimeMs &&
+      current.mtimeMs === stat.mtimeMs
+    );
+  } finally {
+    await handle.close();
+  }
+}
 export async function etag(root: string, rel: string) {
   const { handle } = await openSafe(root, rel);
   try {

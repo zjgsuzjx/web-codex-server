@@ -357,6 +357,10 @@ export function createTurnChanges({
     return state.running;
   }
   return {
+    cachedHash(project: string, name: string, stat: import('node:fs').Stats): string | undefined {
+      const file = last?.root === project ? last.files.get(name) : undefined;
+      return file?.version === version(stat) ? file.hash : undefined;
+    },
     busy(uid?: string, ids?: Set<string>) {
       return [...states.values()].some(
         (state) => state.running && (!uid || (state.user.id === uid && ids?.has(state.thread.id))),

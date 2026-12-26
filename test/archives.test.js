@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { zipSync } from 'fflate';
 import { stageArchive, stageZip, publishZip, uploadPlan } from '../server/files/archives.ts';
+import { createTurnChanges, projectSnapshot } from '../server/chat/turn-changes.ts';
 import { fileEntryLimit } from '../shared/files/file-limits.ts';
 import { ARCHIVE_EXTENSIONS, ARCHIVE_ACCEPT, archiveExtension, isArchive } from '../shared/files/archive-formats.ts';
 import { archiveBuffer, tarBuffer, rarStored, encryptedRar } from './helpers/archive-fixtures.js';
@@ -18,6 +19,57 @@ test('archive formats match picker and server names including uppercase and comp
   for (const name of ['a.zip.exe', 'a.gz', 'a.7z.001', 'a.rar.part', 'a.tar.gz.txt', '', null]) assert.equal(isArchive(name), false);
 });
 
+test('full overwrite retains identical snapshot versions, checks same-size edits and falls back without cache', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sv-upload-cache-'));
+  const root = path.join(dir, 'root'), zip = path.join(dir, 'input.zip');
+  const user = { id: 'user' }, thread = { id: 'thread' };
+  let before;
+  const tracker = createTurnChanges({
+    root: () => root, cwd: () => [], store: {}, emit() {},
+    snapshot: async (...args) => (before = await projectSnapshot(...args)),
+  });
+  try {
+    await fs.mkdir(root);
+    const files = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i + '.cs', Buffer.from('original')]));
+    files['empty'] = Buffer.alloc(0);
+    files['asset.bin'] = Buffer.alloc(300000, 0);
+    for (const [name, bytes] of Object.entries(files)) await fs.writeFile(path.join(root, name), bytes);
+    await tracker.begin(user, thread);
+    tracker.cancel(user, thread);
+    await fs.writeFile(path.join(root, 'replacement'), 'modified');
+    await fs.rename(path.join(root, 'replacement'), path.join(root, '0.cs'));
+    files['1.cs'] = Buffer.from('uploaded');
+    files['new.cs'] = Buffer.from('added');
+    await fs.writeFile(zip, zipSync(files));
+    const options = { maxFile: 400000, maxBytes: 500000 };
+    for (const warm of [true, false]) {
+      const staging = await fs.mkdtemp(path.join(dir, 'stage-'));
+      const { entries } = await stageZip(zip, staging, options);
+      let hits = 0;
+      const result = await publishZip(root, staging, entries, {
+        policy: 'overwrite',
+        cachedHash: warm ? (...args) => {
+          const hash = tracker.cachedHash(...args);
+          if (hash) hits++;
+          return hash;
+        } : undefined,
+      });
+      assert.equal(hits, warm ? 101 : 0);
+      assert.equal(result.unchanged, warm ? 100 : 103);
+      assert.equal(result.overwritten, warm ? 2 : 0);
+      assert.equal(result.uploaded, warm ? 3 : 0);
+      assert.equal(await fs.readFile(path.join(root, '0.cs'), 'utf8'), 'original');
+      assert.equal(await fs.readFile(path.join(root, '1.cs'), 'utf8'), 'uploaded');
+      const after = await projectSnapshot(root, { cache: before });
+      for (const [name, file] of before.files)
+        if (!['0.cs', '1.cs'].includes(name)) assert.equal(after.files.get(name), file, name);
+    }
+  } finally {
+    await tracker.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('mainstream archives preserve Unicode, nested files, empty files and directories', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sv-formats-'));
   try {
@@ -28,6 +80,9 @@ test('mainstream archives preserve Unicode, nested files, empty files and direct
       const progress = [], result = await stageArchive(filename, staging, {name:'INPUT' + extension.toUpperCase(),maxFile:100,maxBytes:200,onProgress:(done,total)=>progress.push([done,total])});
       assert.equal(result.entries.length, 4); assert.equal(result.total, Buffer.byteLength('hello 中文'));
       assert.equal((await publishZip(root, staging, result.entries)).uploaded, 2);
+      const repeated = await publishZip(root, staging, result.entries, { policy: 'overwrite' });
+      assert.equal(repeated.unchanged, 2);
+      assert.equal(repeated.uploaded, 0);
       assert.equal(await fs.readFile(path.join(root, '中文/hello.txt'), 'utf8'), 'hello 中文');
       assert.ok((await fs.stat(path.join(root, 'empty'))).isDirectory());
       assert.equal((await fs.stat(path.join(root, 'empty.txt'))).size, 0);
@@ -138,7 +193,7 @@ test('ZIP conflicts can skip, overwrite and merge directories without removing t
     assert.equal(plan.overwritten,3);assert.equal(plan.skipped,2);
     assert.equal(plan.growth,'replacement'.length-'old'.length);
     const result=await publishZip(root,second.staging,second.entries,{policy:'overwrite'});
-    assert.equal(result.overwritten,3);assert.equal(result.skipped,2);
+    assert.equal(result.overwritten,1);assert.equal(result.unchanged,2);assert.equal(result.uploaded,1);assert.equal(result.skipped,2);
     assert.equal(await fs.readFile(path.join(root,'same.txt'),'utf8'),'replacement');assert.equal(await fs.readFile(path.join(root,'blocked'),'utf8'),'keep');assert.ok((await fs.stat(path.join(root,'existing-dir'))).isDirectory());
     assert.equal((await fs.readdir(second.staging)).some(name=>name.startsWith('.backup-')),false);
     const third=await stage();

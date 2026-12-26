@@ -137,6 +137,7 @@ export async function createApp(options: AppOptions = {}) {
     eventCounters = new Map();
   let resources: { observe: any; invalidateStorage: any; read: any; readCodex: any },
     turnChanges: {
+      cachedHash: ReturnType<typeof createTurnChanges>['cachedHash'];
       observe: any;
       summary: any;
       busy: any;
@@ -1920,6 +1921,7 @@ export async function createApp(options: AppOptions = {}) {
               },
             });
             const result = await publishZip(root(u, item!.project), staging, entries, {
+              cachedHash: turnChanges.cachedHash,
               policy: params.conflictPolicy || 'ask',
               beforePublish: async (plan: ProtocolRecord) => {
                 if (
@@ -1984,8 +1986,8 @@ export async function createApp(options: AppOptions = {}) {
           const result = await publishZip(
             root(u, item!.project),
             staging,
-            [{ path: item!.path, size: item!.size, source: item!.temp }],
-            { policy: params.conflictPolicy || 'ask' },
+            [{ path: item!.path, size: item!.size, source: item!.temp, sha256: checksum }],
+            { policy: params.conflictPolicy || 'ask', cachedHash: turnChanges.cachedHash },
           );
           store.audit(u.id, 'upload/finish');
           return { ok: true, path: item!.path, ...result, sha256: checksum };

@@ -313,7 +313,14 @@ test('authenticated projects, safe files, websocket uploads, and Codex routing',
       const result=await s2.call('upload/finish',{uploadId:skip.uploadId,conflictPolicy:'skip'});assert.equal(result.skipped,1);assert.equal(result.uploaded,1);
       assert.equal((await request(`/projects/${p.id}/file?path=import/readme.txt`,'GET',null,a)).data.content,'zipped');
       const overwrite=await start();await assert.rejects(s2.call('upload/finish',{uploadId:overwrite.uploadId}));
-      const replaced=await s2.call('upload/finish',{uploadId:overwrite.uploadId,conflictPolicy:'overwrite'});assert.equal(replaced.overwritten,2);
+      const replaced=await s2.call('upload/finish',{uploadId:overwrite.uploadId,conflictPolicy:'overwrite'});assert.equal(replaced.overwritten,1);assert.equal(replaced.unchanged,1);
+      const again=await start();
+      const identical=await s2.call('upload/finish',{uploadId:again.uploadId,conflictPolicy:'overwrite'});
+      assert.equal(identical.unchanged,2);assert.equal(identical.uploaded,0);assert.equal(identical.overwritten,0);
+      const single=await s2.call('upload/begin',{projectId:p.id,path:'import/readme.txt',size:8});
+      await s2.chunk(Buffer.from('replaced'));
+      const same=await s2.call('upload/finish',{uploadId:single.uploadId,conflictPolicy:'overwrite'});
+      assert.equal(same.unchanged,1);assert.equal(same.uploaded,0);
       assert.equal((await request(`/projects/${p.id}/file?path=import/readme.txt`,'GET',null,a)).data.content,'replaced');
       const empty=await s2.call('upload/begin',{projectId:p.id,path:'import/readme.txt',size:0});
       assert.equal((await s2.call('upload/finish',{uploadId:empty.uploadId,conflictPolicy:'overwrite'})).overwritten,1);
