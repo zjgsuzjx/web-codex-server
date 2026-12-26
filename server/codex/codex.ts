@@ -244,8 +244,8 @@ export class CodexManager {
   async prepareHome(user: StoredUser, repairProjects = false) {
     // Host root may create root-owned CLI state. Repair only this user's Codex
     // bind, in a confined helper without host PID/network, Docker socket or root mount.
-    // chown also clears set-ID bits. FOWNER lets it update files already owned by
-    // the worker UID, including extracted packages with setuid/setgid programs.
+    // Even a no-op chown updates ctime and invalidates the snapshot cache.
+    // Keep set-ID programs in the repair set so chown still clears their bits.
     const home = path
       .join(this.config.hostDataDir, 'users', user.username, 'codex')
       .replaceAll('\\', '/');
@@ -256,12 +256,33 @@ export class CodexManager {
       Image: this.config.workerImage,
       User: '0:0',
       Cmd: [
-        'chown',
-        '-R',
-        '--no-dereference',
-        '1000:1000',
+        '/usr/bin/find',
+        '-P',
         '/codex-home',
         ...(repairProjects ? ['/own-projects'] : []),
+        '-depth',
+        '(',
+        '!',
+        '-uid',
+        '1000',
+        '-o',
+        '!',
+        '-gid',
+        '1000',
+        '-o',
+        '-type',
+        'f',
+        '-perm',
+        '/6000',
+        ')',
+        // Batch siblings in their containing directory without following links.
+        '-execdir',
+        '/usr/bin/chown',
+        '--no-dereference',
+        '1000:1000',
+        '--',
+        '{}',
+        '+',
       ],
       HostConfig: {
         Binds: [`${home}:/codex-home`, ...(repairProjects ? [`${projectDir}:/own-projects`] : [])],

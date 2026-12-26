@@ -2,6 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import path from 'node:path';
 import {executionTarget,hostCommand,projectCwd,workerSpec} from '../server/codex/execution.ts';
 import {CodexManager} from '../server/codex/codex.ts';
@@ -42,8 +44,52 @@ test('ownership repair mounts only that user and cannot enter the host',async()=
   assert.ok(spec.HostConfig.Binds.every(x=>x.startsWith('/srv/app/data/users/alice/')));assert.deepEqual(spec.HostConfig.CapAdd,['CHOWN','DAC_OVERRIDE','FOWNER']);
   assert.deepEqual(spec.HostConfig.CapDrop,['ALL']);assert.deepEqual(spec.HostConfig.SecurityOpt,['no-new-privileges:true']);
   assert.ok(spec.HostConfig.ReadonlyRootfs);assert.equal(spec.HostConfig.Memory,32*1024*1024);
-  assert.ok(spec.Cmd.includes('--no-dereference'));assert.ok(spec.Cmd.includes('/own-projects'));
+  assert.deepEqual(spec.Cmd.slice(0, 4), ['/usr/bin/find', '-P', '/codex-home', '/own-projects']);
+  assert.deepEqual(spec.Cmd.slice(-7), ['-execdir', '/usr/bin/chown', '--no-dereference', '1000:1000', '--', '{}', '+']);
+  assert.ok(!spec.Cmd.includes('-R'));
+  await manager.prepareHome(user('admin'));
+  assert.equal(spec.HostConfig.Binds.length,1);
+  assert.ok(!spec.Cmd.includes('/own-projects'));
 });
+
+test('worker startup preserves healthy ctime, repairs set-ID programs and leaves link targets alone',
+  {skip: process.platform !== 'linux'}, async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sv-ownership-'));
+    const home = path.join(dir, 'home'), project = path.join(dir, 'projects');
+    const healthy = path.join(project, 'source.cs'), program = path.join(home, '-special file');
+    const outside = path.join(dir, 'outside');
+    const manager = new CodexManager(config, () => {});
+    const uid = String(process.getuid()), gid = String(process.getgid());
+    manager.docker = { async createContainer({Cmd}) {
+      const [command, ...args] = Cmd.map((v, i) => {
+        if (v === '/codex-home') return home;
+        if (v === '/own-projects') return project;
+        if (v === '1000:1000') return uid + ':' + gid;
+        if (v === '1000') return Cmd[i - 1] === '-uid' ? uid : gid;
+        return v;
+      });
+      return {async start(){await promisify(execFile)(command, args, {env:{PATH:'/usr/bin:/bin'}});},
+        async wait(){return {StatusCode:0};},async remove(){}};
+    }};
+    const stamp = async file => (await fs.lstat(file,{bigint:true})).ctimeNs;
+    try {
+      await fs.mkdir(home); await fs.mkdir(project);
+      for (const file of [healthy, program, outside]) await fs.writeFile(file,'sample');
+      await fs.chmod(program,0o6755); await fs.chmod(outside,0o6755);
+      await fs.symlink(outside,path.join(project,'link'));
+      const initial = await stamp(healthy);
+      await new Promise(resolve=>setTimeout(resolve,20));
+      await manager.prepareHome(user('admin'),true);
+      assert.equal(await stamp(healthy),initial);
+      assert.equal((await fs.stat(program)).mode & 0o6000,0);
+      assert.equal((await fs.stat(outside)).mode & 0o6000,0o6000);
+      const repaired = await stamp(program);
+      await new Promise(resolve=>setTimeout(resolve,20));
+      await manager.prepareHome(user('admin'),true);
+      assert.equal(await stamp(program),repaired);
+      assert.equal(await stamp(healthy),initial);
+    } finally { await fs.rm(dir,{recursive:true,force:true}); }
+  });
 test('legacy migration upgrades only the original administrator and never repeats',async()=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'sv-role-migration-'));let store;
   try{
