@@ -149,7 +149,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     [setUser],
   );
   const dialogs = useActionDialog();
-  const [sharing, setSharing] = useState<Thread | null>(null);
+  const [sharing, setSharing] = useState<{ thread: Thread; turnId?: string } | null>(null);
   const flagPending = useRef(new Set<string>());
   const [welcomeVisible, setWelcomeVisible] = useState(true),
     [welcomeError, setWelcomeError] = useState('');
@@ -1791,7 +1791,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                       active: t.favorite,
                       action: () => threadAction('favorite', t),
                     },
-                    { label: '分享对话', icon: Share2, action: () => setSharing(t) },
+                    { label: '分享对话', icon: Share2, action: () => setSharing({ thread: t }) },
                     { label: '重命名', icon: Pencil, action: () => threadAction('rename', t) },
                     { separator: true },
                     { label: '归档', icon: Archive, action: () => threadAction('archive', t) },
@@ -2020,6 +2020,11 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                     {turns.slice(visibleStart).map((turn) => (
                       <div key={turn.id} className="turn" data-turn-id={turn.id}>
                         <TurnMessages
+                          onShare={
+                            thread && turn.id
+                              ? () => setSharing({ thread, turnId: turn.id })
+                              : undefined
+                          }
                           threadId={thread?.id}
                           turn={{
                             ...turn,
@@ -2452,7 +2457,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
             </IconButton>
           </div>
         )}
-        {sharing && <ShareDialog thread={sharing} onClose={() => setSharing(null)} />}
+        {sharing && <ShareDialog {...sharing} onClose={() => setSharing(null)} />}
         {modal === 'project' && (
           <Modal title="新建项目" onClose={() => setModal(null)}>
             <form

@@ -6,8 +6,20 @@ import type { ShareLink, ShareReview } from '../../../../shared/contracts/share.
 import { formatBytes } from '../../../../shared/resources/usage.ts';
 import type { Thread } from '../../../../shared/contracts/domain.ts';
 
-export default function ShareDialog({ thread, onClose }: { thread: Thread; onClose: () => void }) {
-  const endpoint = '/threads/' + encodeURIComponent(thread.id) + '/share';
+export default function ShareDialog({
+  thread,
+  turnId,
+  onClose,
+}: {
+  thread: Thread;
+  turnId?: string;
+  onClose: () => void;
+}) {
+  const endpoint =
+    '/threads/' +
+    encodeURIComponent(thread.id) +
+    '/share' +
+    (turnId !== undefined ? '/answers/' + encodeURIComponent(turnId) : '');
   const [link, setLink] = useState<ShareLink | null>(),
     [review, setReview] = useState<ShareReview>(),
     [busy, setBusy] = useState(false),
@@ -41,16 +53,22 @@ export default function ShareDialog({ thread, onClose }: { thread: Thread; onClo
   }, [endpoint]);
   return (
     <Modal
-      title="分享对话"
+      title={turnId ? '分享回答' : '分享对话'}
       icon={Share2}
       onClose={onClose}
       dismissible={!busy || link === undefined}
     >
       <div className="share-controls">
         <strong>{thread.title}</strong>
-        <p>
-          任何拿到链接的人都能查看标题、提问、回复和已有的思考摘要与进度说明。请先检查文字中是否有敏感信息。
-        </p>
+        {turnId ? (
+          <p>
+            任何拿到链接的人都能查看这条回答及其文件。不会包含对话标题、提问、思考过程或其他轮次。请先检查回答中的敏感信息。
+          </p>
+        ) : (
+          <p>
+            任何拿到链接的人都能查看标题、提问、回复和已有的思考摘要与进度说明。请先检查文字中是否有敏感信息。
+          </p>
+        )}
         <p>访客可下载分享中的附件、图片和生成文件。后续消息和文件变动需手动更新才会公开。</p>
         {review && (
           <div className="share-review" role="status">

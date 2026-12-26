@@ -20,6 +20,7 @@ export interface SharedMessage {
   files?: SharedFile[];
 }
 export interface SharedChat {
+  scope?: 'answer' | 'thread';
   title: string;
   updated: number;
   messages: SharedMessage[];

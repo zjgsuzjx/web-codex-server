@@ -5,7 +5,12 @@ import { pipeline } from 'node:stream/promises';
 import type { Response } from 'express';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import type { RootContent, Root } from 'mdast';
-import { contentImage, textParts, toolContent } from '../../shared/chat/chat-content.ts';
+import {
+  contentImage,
+  isProcessItem,
+  textParts,
+  toolContent,
+} from '../../shared/chat/chat-content.ts';
 import { downloadLinkInfo, fileLinkInfo } from '../../shared/chat/file-links.ts';
 import { userMessageText } from '../../shared/chat/user-message.ts';
 import type { StoredUser, Thread } from '../../shared/contracts/domain.ts';
@@ -52,10 +57,7 @@ export async function sendSharedFile(
   id: string,
   download: boolean,
 ) {
-  const row = store.get(
-    'SELECT b.* FROM share_bundles b JOIN thread_shares s USING(thread_id) WHERE s.token=?',
-    token,
-  );
+  const row = store.get('SELECT * FROM share_bundles WHERE token=?', token);
   const file = row && JSON.parse(row.manifest).find((entry: SharedFile) => entry.id === id);
   if (!file) fail(404, '分享文件不存在或已取消');
   const { handle, stat } = await openSafe(
@@ -107,6 +109,7 @@ export async function prepareShare(
   thread: Thread,
   turns: Turn[],
   decorate: (turn: Turn, item: ChatItem) => ChatItem,
+  turnId = '',
 ) {
   const messages: SharedMessage[] = [],
     entries = new Map<string, Entry>(),
@@ -191,9 +194,15 @@ export async function prepareShare(
     }
     await add(message, location, path.posix.basename(rel), rel, href, imageOnly);
   }
+  if (turnId) {
+    const answer = turns.find((turn) => turn.id === turnId);
+    if (!answer) fail(404, '回答不存在');
+    turns = [answer];
+  }
   for (const turn of turns) {
     if (turn.status === 'inProgress') fail(409, '请等待当前回复完成后再分享');
     for (const item of turn.items ?? []) {
+      if (turnId && (item.type === 'userMessage' || isProcessItem(item))) continue;
       if (item.type === 'userMessage') {
         const original = decorate(turn, item);
         const message: SharedMessage = { role: 'user', text: userMessageText(original) };
@@ -245,13 +254,15 @@ export async function prepareShare(
       }
     }
   }
-  if (!messages.length) fail(409, '对话暂无可分享的内容');
+  if (!messages.length) fail(409, '暂无可分享的内容');
   const list = [...entries.values()];
   const files = list.map((e) => ({ name: e.label, size: e.file.size }));
   const review: ShareReview = {
     files,
     missing: [...missing],
-    review: digest(JSON.stringify([files, [...missing], list.map((e) => e.stamp)])),
+    review: digest(
+      JSON.stringify([thread.id, turnId, files, [...missing], list.map((e) => e.stamp)]),
+    ),
   };
   return { messages, list, total, review };
 }

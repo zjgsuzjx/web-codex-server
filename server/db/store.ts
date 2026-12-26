@@ -120,17 +120,40 @@ export function createStore(dataDir: string) {
   const all = <T = ProtocolRecord>(sql: string, ...args: SQLInputValue[]): T[] =>
     db.prepare(sql).all(...args) as T[];
   const run = (sql: string, ...args: SQLInputValue[]) => db.prepare(sql).run(...args);
+  db.exec('BEGIN IMMEDIATE');
+  const shareColumns = all('PRAGMA table_info(thread_shares)');
+  const legacy = shareColumns.length > 0 && !shareColumns.some((c) => c.name === 'turn_id');
+  const bundles =
+    legacy && get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='share_bundles'");
+  if (legacy) {
+    db.exec(`DROP TRIGGER IF EXISTS revoke_archived_share;
+      DROP TRIGGER IF EXISTS discard_share_files;
+      ALTER TABLE thread_shares RENAME TO legacy_shares;`);
+    if (bundles) db.exec('ALTER TABLE share_bundles RENAME TO legacy_bundles');
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS thread_shares(
-    thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
-    token TEXT UNIQUE NOT NULL, updated INTEGER NOT NULL, snapshot TEXT NOT NULL);
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL DEFAULT '',
+    token TEXT UNIQUE NOT NULL, updated INTEGER NOT NULL, snapshot TEXT NOT NULL,
+    PRIMARY KEY(thread_id,turn_id));
     CREATE TABLE IF NOT EXISTS share_bundles(
-      thread_id TEXT PRIMARY KEY REFERENCES thread_shares(thread_id) ON DELETE CASCADE,
+      token TEXT PRIMARY KEY REFERENCES thread_shares(token) ON DELETE CASCADE,
       folder TEXT UNIQUE NOT NULL, username TEXT NOT NULL, manifest TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS share_cleanup(folder TEXT PRIMARY KEY, username TEXT NOT NULL);
     CREATE TRIGGER IF NOT EXISTS discard_share_files AFTER DELETE ON share_bundles
     BEGIN INSERT OR IGNORE INTO share_cleanup VALUES(OLD.folder, OLD.username); END;
     CREATE TRIGGER IF NOT EXISTS revoke_archived_share AFTER UPDATE OF archived ON threads
     WHEN NEW.archived=1 BEGIN DELETE FROM thread_shares WHERE thread_id=NEW.id; END;`);
+  if (legacy) {
+    db.exec(`INSERT INTO thread_shares(thread_id,token,updated,snapshot)
+      SELECT thread_id,token,updated,snapshot FROM legacy_shares;`);
+    if (bundles)
+      db.exec(`INSERT INTO share_bundles SELECT s.token,b.folder,b.username,b.manifest
+      FROM legacy_bundles b JOIN legacy_shares s USING(thread_id);
+      DROP TABLE legacy_bundles;`);
+    db.exec('DROP TABLE legacy_shares');
+  }
+  db.exec('COMMIT');
   const user = (id: string) => get<StoredUser | undefined>('SELECT * FROM users WHERE id=?', id);
   const auth = (req: IncomingMessage) => {
     const cookie = req.headers.cookie
