@@ -264,20 +264,55 @@ export default memo(function FileTree({
     setError('');
     setMenu(null);
   }, [project.id]);
+  const pendingFolders = useRef(new Map<string, AbortController>());
   useEffect(() => {
+    const requests = pendingFolders.current;
     setExtra([]);
     setLoaded(new Set());
     setMenu(null);
-    setExpanded(
-      (prev) =>
-        new Set(
-          [...prev].filter((path) => !entries.some((entry) => entry.path === path && entry.lazy)),
-        ),
+    const roots = new Set(entries.map((e) => e.path));
+    setExpanded((prev) => new Set([...prev].filter((path) => roots.has(path.split('/')[0]))));
+    setSelection((prev) => new Set([...prev].filter((path) => roots.has(path.split('/')[0]))));
+    return () => {
+      for (const request of requests.values()) request.abort();
+      requests.clear();
+    };
+  }, [entries, project.id]);
+  // A refreshed root invalidates child listings. Restore only visible open folders.
+  useEffect(() => {
+    const children = new Set(
+      allEntries.filter((e) => e.type === 'directory' && e.lazy).map((e) => e.path),
     );
-    setSelection(
-      (prev) => new Set([...prev].filter((path) => entries.some((entry) => entry.path === path))),
-    );
-  }, [entries]);
+    for (const path of expanded) {
+      if (pendingFolders.current.size >= 4) break;
+      if (loaded.has(path) || pendingFolders.current.has(path) || !children.has(path)) continue;
+      let parent = parentPath(path);
+      while (parent && expanded.has(parent)) parent = parentPath(parent);
+      if (parent) continue;
+      const controller = new AbortController();
+      pendingFolders.current.set(path, controller);
+      api<FileEntry[]>(`/projects/${project.id}/files?depth=1&path=${encodeURIComponent(path)}`, {
+        signal: controller.signal,
+      })
+        .then((rows) => {
+          if (controller.signal.aborted) return;
+          setExtra((prev) => [...prev, ...rows]);
+          setLoaded((prev) => new Set(prev).add(path));
+        })
+        .catch((error) => {
+          if (controller.signal.aborted) return;
+          setExpanded((prev) => {
+            const next = new Set(prev);
+            next.delete(path);
+            return next;
+          });
+          notify(error.message, true);
+        })
+        .finally(() => {
+          if (pendingFolders.current.get(path) === controller) pendingFolders.current.delete(path);
+        });
+    }
+  }, [expanded, loaded, allEntries, project.id, api, notify, entries]);
   const revealPath = highlightedPath ?? selected;
   useEffect(() => {
     if (!revealPath || (!highlightedPath && tree.current?.contains(document.activeElement))) return;
@@ -296,8 +331,9 @@ export default memo(function FileTree({
           childType = child === revealPath ? 'file' : 'directory';
         const missing = highlightedPath && known.get(child)?.type !== childType;
         if (!missing && (!known.get(path)?.lazy || loaded.has(path))) continue;
+        if (pendingFolders.current.has(path)) return;
         const rows = await api<FileEntry[]>(
-          `/projects/${project.id}/files${path ? `?path=${encodeURIComponent(path)}` : ''}`,
+          `/projects/${project.id}/files?depth=1${path ? `&path=${encodeURIComponent(path)}` : ''}`,
           {
             signal: controller.signal,
           },
@@ -382,22 +418,7 @@ export default memo(function FileTree({
       ?.scrollIntoView({ block: 'nearest' });
   }, [revealPath, highlightedPath, selected, activePath, visible]);
   const visiblePaths = visible.map(({ entry }) => entry.path);
-  async function toggle(entry: { path: string; type?: string; lazy?: boolean }) {
-    if (entry.lazy && !loaded.has(entry.path)) {
-      try {
-        const id = project.id,
-          rows = await api<FileEntry[]>(
-            `/projects/${id}/files?path=${encodeURIComponent(entry.path)}`,
-          );
-        if (projectRef.current !== id) return;
-        setExtra((prev) => [...prev, ...rows]);
-        setLoaded((prev) => new Set([...prev, entry.path]));
-      } catch (caughtError) {
-        const error = caughtError as AppError;
-        notify(error.message, true);
-        return;
-      }
-    }
+  function toggle(entry: { path: string; type?: string; lazy?: boolean }) {
     setExpanded((prev) => {
       const next = new Set(prev);
       next.has(entry.path) ? next.delete(entry.path) : next.add(entry.path);

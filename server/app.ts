@@ -137,6 +137,8 @@ export async function createApp(options: AppOptions = {}) {
     eventCounters = new Map();
   let resources: { observe: any; invalidateStorage: any; read: any; readCodex: any },
     turnChanges: {
+      warm: ReturnType<typeof createTurnChanges>['warm'];
+      forget: ReturnType<typeof createTurnChanges>['forget'];
       cachedHash: ReturnType<typeof createTurnChanges>['cachedHash'];
       observe: any;
       summary: any;
@@ -925,6 +927,7 @@ export async function createApp(options: AppOptions = {}) {
         for (const { id } of threads) {
           await remove('codex/generated_images/' + id);
         }
+        turnChanges.forget(root(u, p));
         await remove('projects/' + p.id);
         store.db.exec('BEGIN IMMEDIATE');
         try {
@@ -949,13 +952,21 @@ export async function createApp(options: AppOptions = {}) {
       }
     });
   });
+  app.post('/api/projects/:id/warm', (req, res) => {
+    rate(req, 'snapshot-warm', 30);
+    const p = store.project(req.user, req.params.id);
+    turnChanges.warm(req.user, root(req.user, p));
+    res.json({ ok: true });
+  });
   app.get('/api/projects/:id/files', async (req, res) => {
     const p = store.project(req.user, req.params.id),
       start = relativePath((req.query.path as string) || ''),
+      shallow = req.query.depth === '1',
       excludeHidden = req.query.excludeHidden === 'true';
     if (excludeHidden && start.split('/').some((part) => part.startsWith('.'))) return res.json([]);
     const entries = await walk(root(req.user, p), fileEntryLimit(req.user), start, {
       pruneNames,
+      shallow,
       filter: excludeHidden
         ? (name: string, directory: any) => !directory || !path.basename(name).startsWith('.')
         : undefined,
@@ -964,7 +975,7 @@ export async function createApp(options: AppOptions = {}) {
       entries.map((e) => ({
         ...e,
         path: start ? `${start}/${e.path}` : e.path,
-        lazy: e.type === 'directory' && pruneNames.has(e.name),
+        lazy: e.type === 'directory' && (shallow || pruneNames.has(e.name)),
       })),
     );
   });

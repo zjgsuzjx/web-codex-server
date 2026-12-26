@@ -100,7 +100,7 @@ export default function CodeSyncDialog({
       setTreeError('');
       try {
         const rows = await api<FileEntry[]>(
-          `/projects/${projectId}/files?path=${encodeURIComponent(path)}`,
+          `/projects/${projectId}/files?depth=1&path=${encodeURIComponent(path)}`,
           { signal: controller.signal },
         );
         if (controller.signal.aborted) return;
