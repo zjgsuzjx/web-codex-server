@@ -1,6 +1,6 @@
 import type { FileChange } from '../../shared/contracts/protocol.ts';
 import { createHash } from 'node:crypto';
-import type { StoredUser, Thread } from '../../shared/contracts/domain.ts';
+import type { FileEntry, StoredUser, Thread } from '../../shared/contracts/domain.ts';
 import type { ProtocolRecord, Turn } from '../../shared/contracts/protocol.ts';
 import {
   changesSummary,
@@ -11,7 +11,11 @@ import {
 } from '../../shared/files/file-changes.ts';
 import { USER_FILE_ENTRY_LIMIT, fileEntryLimit } from '../../shared/files/file-limits.ts';
 import { changeFileFilter, generatedChangePath } from '../files/change-files.ts';
-import { openSafe, walk } from '../files/files.ts';
+import { snapshotReader, walk } from '../files/files.ts';
+
+function version(st: import('node:fs').Stats) {
+  return [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs, st.mode].join(':');
+}
 
 const skipNames = new Set(['.git', 'node_modules', '.venv']);
 const sourcePriority = (name: string) =>
@@ -20,6 +24,68 @@ const sourcePriority = (name: string) =>
   )
     ? 0
     : 1;
+async function readSnapshotFile(
+  reader: ReturnType<typeof snapshotReader> & { buffer: Buffer },
+  entry: FileEntry,
+  maxFile: number,
+): Promise<ProtocolRecord> {
+  const metadata: ProtocolRecord = {
+    size: entry.size,
+    modified: entry.modified,
+    content: null,
+  };
+
+  if (entry.size! > maxFile) {
+    metadata.reason = '文件超过单文件逐行预览大小限制。';
+    return metadata;
+  }
+  let opened;
+  try {
+    opened = await reader.open(entry.path);
+    metadata.version = version(opened.stat);
+    metadata.size = opened.stat.size;
+    metadata.modified = opened.stat.mtimeMs;
+    if (opened.stat.size > maxFile) {
+      metadata.reason = '文件超过单文件逐行预览大小限制。';
+      return metadata;
+    }
+    // A file can grow during a tool operation. Never use unbounded readFile.
+    if (reader.buffer.length < opened.stat.size) reader.buffer = Buffer.alloc(opened.stat.size);
+    const buffer = reader.buffer.subarray(0, opened.stat.size);
+    let length = 0;
+    while (length < opened.stat.size) {
+      const { bytesRead } = await opened.handle.read(
+        buffer,
+        length,
+        buffer.length - length,
+        length,
+      );
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    if (length !== opened.stat.size || version(await opened.handle.stat()) !== metadata.version) {
+      metadata.reason = '文件仍在写入，暂不提供逐行预览。';
+      return metadata;
+    }
+    const bytes = buffer.subarray(0, length);
+    metadata.hash = createHash('sha256').update(bytes).digest('hex');
+    if (bytes.includes(0)) metadata.binary = true;
+    else {
+      try {
+        metadata.content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch {
+        metadata.binary = true;
+      }
+    }
+    if (metadata.binary) metadata.reason = '二进制或非 UTF-8 文件，不提供逐行预览。';
+  } catch {
+    metadata.reason = '文件无法安全读取。';
+  } finally {
+    await opened?.handle.close().catch(() => {});
+  }
+  return metadata;
+}
+
 export async function projectSnapshot(
   root: string,
   {
@@ -27,89 +93,80 @@ export async function projectSnapshot(
     maxBytes = 32 * 1024 * 1024,
     maxEntries = USER_FILE_ENTRY_LIMIT,
     baseline,
+    cache,
   }: {
     maxFile?: number;
     maxBytes?: number;
     maxEntries?: number | null;
     baseline?: ProtocolRecord;
+    cache?: ProtocolRecord;
   } = {},
 ) {
   const files = new Map();
+  const readers = Array.from({ length: 4 }, () => ({
+    ...snapshotReader(root),
+    buffer: Buffer.alloc(0),
+  }));
   let used = 0;
   try {
-    const filter = await changeFileFilter(root, baseline);
-    const entries = await walk(root, maxEntries, '', { skipNames, filter });
+    const policy = await changeFileFilter(root, baseline);
+    const versions = new Map<string, string>();
+    const entries = await walk(root, maxEntries, '', {
+      skipNames,
+      ...policy,
+      inspectFile: (name, stat) => versions.set(name, version(stat)),
+    });
     // Source baselines come before large assets; unchanged files share their
     // immutable baseline instead of consuming a second snapshot's text budget.
     entries.sort(
       (a, b) => sourcePriority(a.path) - sourcePriority(b.path) || a.path.localeCompare(b.path),
     );
-    for (const entry of entries) {
-      if (entry.type !== 'file') continue;
-      const previous = baseline?.files.get(entry.path);
-      const metadata: ProtocolRecord = {
-        size: entry.size,
-        modified: entry.modified,
-        content: null,
-      };
-      files.set(entry.path, metadata);
-      if (entry.size! > maxFile) {
-        metadata.reason = '文件超过单文件逐行预览大小限制。';
-        continue;
-      }
-      let opened;
-      try {
-        opened = await openSafe(root, entry.path);
-        metadata.size = opened.stat.size;
-        metadata.modified = opened.stat.mtimeMs;
-        if (opened.stat.size > maxFile) {
-          metadata.reason = '文件超过单文件逐行预览大小限制。';
-          continue;
-        }
-        // A file can grow during a tool operation. Never use unbounded readFile.
-        const buffer = Buffer.alloc(Math.min(maxFile + 1, opened.stat.size + 1));
-        let length = 0;
-        while (length < buffer.length) {
-          const { bytesRead } = await opened.handle.read(
-            buffer,
-            length,
-            buffer.length - length,
-            length,
-          );
-          if (!bytesRead) break;
-          length += bytesRead;
-        }
-        if (length > maxFile || length > opened.stat.size) {
-          metadata.reason = '文件仍在写入，暂不提供逐行预览。';
-          continue;
-        }
-        const bytes = buffer.subarray(0, length);
-        metadata.hash = createHash('sha256').update(bytes).digest('hex');
+
+    // Bound in-flight reads. Commit results in source order, independent of I/O timing.
+    for (let offset = 0; offset < entries.length; offset += readers.length) {
+      const batch = entries.slice(offset, offset + readers.length);
+      const results = await Promise.all(
+        batch.map((entry, index) => {
+          if (entry.type !== 'file') return null;
+          const previous = baseline?.files.get(entry.path);
+          const cached = previous ?? cache?.files.get(entry.path);
+          // A cached path alone is insufficient. Recheck identity, timestamps and size.
+          if (
+            cached?.hash &&
+            entry.size! <= maxFile &&
+            cached.version === versions.get(entry.path) &&
+            (previous || cached.binary || cached.content != null || used + entry.size! > maxBytes)
+          )
+            return cached;
+          return readSnapshotFile(readers[index], entry, maxFile);
+        }),
+      );
+      for (const [index, metadata] of results.entries()) {
+        if (!metadata) continue;
+        const name = batch[index].path;
+        const previous = baseline?.files.get(name);
         if (previous?.content != null && previous.hash === metadata.hash) {
-          metadata.content = previous.content;
-          continue;
+          files.set(
+            name,
+            metadata === previous ? previous : { ...metadata, content: previous.content },
+          );
+        } else if (metadata.content != null && used + metadata.size > maxBytes) {
+          files.set(name, {
+            ...metadata,
+            content: null,
+            reason: '本轮文本快照已达到容量限制，未保留此文件的逐行预览。',
+          });
+        } else {
+          files.set(name, metadata);
+          if (metadata.content != null) used += metadata.size;
         }
-        try {
-          if (bytes.includes(0)) throw new Error();
-          const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-          if (used + length > maxBytes)
-            metadata.reason = '本轮文本快照已达到容量限制，未保留此文件的逐行预览。';
-          else {
-            metadata.content = content;
-            used += length;
-          }
-        } catch {
-          metadata.reason = '二进制或非 UTF-8 文件，不提供逐行预览。';
-        }
-      } catch {
-        metadata.reason = '文件无法安全读取。';
-      } finally {
-        await opened?.handle.close();
       }
     }
     return { files };
   } catch {
     return { files, warning: '项目快照读取不完整，无法计算完整的本轮净变更。' };
+  } finally {
+    await Promise.all(readers.map((reader) => reader.close()));
   }
 }
 
@@ -205,6 +262,8 @@ export function createTurnChanges({
   delay?: number;
 }) {
   const states = new Map<string, ProtocolRecord>();
+  // Bound idle retention to one project's initial text budget.
+  let last: { root: string; files: Map<string, ProtocolRecord> } | undefined;
   let closed = false;
   const key = (uid: any, tid: any) => `${uid}:${tid}`;
   const row = (tid: any, turnId: any) =>
@@ -317,7 +376,16 @@ export function createTurnChanges({
         turnId: null,
         moves: new Map(),
       };
-      state.before = await snapshot(state.root, { maxEntries: fileEntryLimit(user) });
+      state.before = await snapshot(state.root, {
+        maxEntries: fileEntryLimit(user),
+        cache: last?.root === state.root ? last : undefined,
+      });
+      if (
+        !state.before.warning &&
+        state.before.files.size >= 100 &&
+        state.before.files.size <= 20000
+      )
+        last = { root: state.root, files: state.before.files };
       states.set(id, state);
     },
     bind(user: StoredUser, thread: Thread & ProtocolRecord, turnId: any) {
@@ -444,6 +512,7 @@ export function createTurnChanges({
       for (const state of states.values()) clearTimeout(state.timer);
       await Promise.all([...states.values()].map((state) => state.running));
       states.clear();
+      last = undefined;
     },
   };
 }

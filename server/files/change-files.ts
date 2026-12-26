@@ -147,17 +147,25 @@ export async function changeFileFilter(root: string, baseline: ProtocolRecord | 
   const policies = new Map(),
     preserved = new Set<string>(baseline?.files.keys() || []),
     preservedDirs = parents(preserved);
-  async function enter(directory: string, parent?: ProtocolRecord) {
-    const repo: ProtocolRecord | null = await gitFiles(root, directory);
+  async function enter(
+    directory: string,
+    parent?: ProtocolRecord,
+    items?: import('node:fs').Dirent[],
+  ) {
+    const has = (name: string) => !items || items.some((item) => item.name === name);
+    const repo: ProtocolRecord | null = has('.git') ? await gitFiles(root, directory) : null;
     if (repo) repo.dirs = parents(repo.files);
     const policy = { repo: repo || parent?.repo, rules: [...(parent?.rules || [])] };
-    const rules = await ignoreRules(root, directory);
+    const rules = has('.gitignore') ? await ignoreRules(root, directory) : null;
     if (rules) policy.rules.push({ directory, rules });
     policies.set(directory, policy);
     return policy;
   }
-  await enter('');
-  return async (name: string, isDirectory: any) => {
+  async function enterDirectory(name: string, items: import('node:fs').Dirent[]) {
+    if (!policies.has(name))
+      await enter(name, policies.get(name.split('/').slice(0, -1).join('/')), items);
+  }
+  async function filter(name: string, isDirectory: boolean) {
     const parts = name.split('/');
     if (parts.some((part: any) => hardExcluded.has(part))) return false;
     const parent = parts.slice(0, -1).join('/'),
@@ -178,13 +186,11 @@ export async function changeFileFilter(root: string, baseline: ProtocolRecord | 
       !policy.repo.files.has(rel)
     )
       return false;
-    // Discover a repository inside an uploaded project folder as well as at its root.
-    const current = isDirectory ? await enter(name, policy) : policy;
     if (kept) return true;
-    if (current.repo) {
-      const local = current.repo.directory ? name.slice(current.repo.directory.length + 1) : name;
-      if (isDirectory && current.repo.directory === name) return true;
-      return isDirectory ? current.repo.dirs.has(local) : current.repo.files.has(local);
+    if (policy.repo) {
+      if (!isDirectory) return policy.repo.files.has(rel);
+      if (policy.repo.dirs.has(rel)) return true;
+      return (await enter(name, policy)).repo?.directory === name;
     }
     let ignored = false;
     for (const { directory, rules } of policy.rules) {
@@ -193,6 +199,8 @@ export async function changeFileFilter(root: string, baseline: ProtocolRecord | 
       );
       if (result.ignored || result.unignored) ignored = result.ignored;
     }
-    return !ignored;
-  };
+    // Nested repositories can override an uploaded folder's ignore rules.
+    return !ignored || (isDirectory && (await enter(name, policy)).repo?.directory === name);
+  }
+  return { filter, enterDirectory };
 }

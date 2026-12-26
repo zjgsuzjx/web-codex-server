@@ -128,6 +128,57 @@ test('unchanged source shares the baseline so changed files retain the full foll
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
+test('snapshot cache refreshes scope, replacements and preview budgets between sends', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sv-snapshot-cache-'));
+  try {
+    const file = name => path.join(root, name);
+    await fs.writeFile(file('a.js'), 'aaaa');
+    await fs.writeFile(file('b.js'), 'bbbb');
+    await fs.writeFile(file('c.js'), 'cccc');
+    const first = await projectSnapshot(root, { maxBytes: 8 });
+    const warm = await projectSnapshot(root, { cache: first, maxBytes: 8 });
+    assert.equal(warm.files.get('a.js'), first.files.get('a.js'));
+    assert.equal(warm.files.get('c.js').content, null);
+    const { mtime } = await fs.stat(file('b.js'));
+    await fs.writeFile(file('replacement'), 'BBBB');
+    await fs.utimes(file('replacement'), mtime, mtime);
+    await fs.rename(file('replacement'), file('b.js'));
+    await fs.writeFile(file('.gitignore'), 'a.js\n');
+    const next = await projectSnapshot(root, { cache: warm, maxBytes: 8 });
+    assert.equal(next.files.has('a.js'), false);
+    assert.equal(next.files.get('b.js').content, 'BBBB');
+    assert.equal(next.files.get('c.js').content, 'cccc');
+    await fs.unlink(file('b.js'));
+    await fs.writeFile(file('d.js'), 'dddd');
+    const after = await projectSnapshot(root, { baseline: next });
+    assert.deepEqual(compareSnapshots(next, after).map(f => f.path), ['b.js', 'd.js']);
+    assert.equal(after.files.get('c.js'), next.files.get('c.js'));
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('a new send reuses only its own project cache and applies fresh ignore rules', async () => {
+  const files = new Map(Array.from({ length: 101 }, (_, i) => [String(i), {}]));
+  const calls = [];
+  const fixture = await trackingFixture({
+    root: (_user, thread) => thread.project_id,
+    snapshot: async (_root, options) => {
+      calls.push(options);
+      return { files };
+    },
+  });
+  const { user, thread, tracker } = fixture;
+  try {
+    for (const t of [thread, thread, { ...thread, project_id: randomUUID() }]) {
+      await tracker.begin(user, t);
+      tracker.cancel(user, t);
+    }
+    assert.equal(calls[0].cache, undefined);
+    assert.equal(calls[1].cache.files, files);
+    assert.equal(calls[1].baseline, undefined);
+    assert.equal(calls[2].cache, undefined);
+  } finally { await fixture.close(); }
+});
+
 test('old stored histories hide scratch outputs and recalculate summaries without changing the database', async () => {
   const fixture = await trackingFixture();
   try {
