@@ -1327,11 +1327,15 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
         onConflict,
       );
       const uploaded = results.reduce((n, r) => n + (r.uploaded || 0), 0),
+        unchanged = results.reduce((n, r) => n + (r.unchanged || 0), 0),
         skipped = results.reduce((n, r) => n + (r.skipped || 0), 0),
         overwritten = results.reduce((n, r) => n + (r.overwritten || 0), 0);
-      notify(
-        `${uploaded} 个文件上传完成${overwritten ? `，已覆盖 ${overwritten} 个` : ''}${skipped ? `，已跳过 ${skipped} 项` : ''}`,
-      );
+      const summary = ['上传完成'];
+      if (uploaded > overwritten) summary.push(`新增 ${uploaded - overwritten} 个文件`);
+      if (overwritten) summary.push(`已覆盖 ${overwritten} 个文件`);
+      if (unchanged) summary.push(`${unchanged} 个文件内容相同，已保留原文件`);
+      if (skipped) summary.push(`已跳过 ${skipped} 项`);
+      notify(summary.join('，'));
     } catch (caughtError) {
       const e = caughtError as AppError;
       notify(e.message, !controller.signal.aborted && e.message !== '已取消上传');

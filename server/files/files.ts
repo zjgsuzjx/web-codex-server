@@ -1,5 +1,7 @@
 import type { FileEntry } from '../../shared/contracts/domain.ts';
 interface WalkOptions {
+  enterDirectory?: (path: string, items: import('node:fs').Dirent[]) => Promise<void>;
+  inspectFile?: (path: string, stat: import('node:fs').Stats) => void;
   skipNames?: Set<string>;
   pruneNames?: Set<string>;
   filter?: (path: string, directory: boolean) => boolean | Promise<boolean>;
@@ -133,11 +135,13 @@ export async function walk(
   root: string,
   max: number | null = USER_FILE_ENTRY_LIMIT,
   start: string = '',
-  { skipNames, pruneNames, filter }: WalkOptions = {},
+  { skipNames, pruneNames, filter, enterDirectory, inspectFile }: WalkOptions = {},
 ) {
   const entries: FileEntry[] = [];
   async function visit(rel: string, dir: string) {
-    for (const item of await fs.readdir(dir, { withFileTypes: true })) {
+    const items = await fs.readdir(dir, { withFileTypes: true });
+    await enterDirectory?.(rel, items);
+    for (const item of items) {
       if (item.isSymbolicLink()) continue;
       if (item.isDirectory() && skipNames?.has(item.name)) continue;
       const name = rel ? `${rel}/${item.name}` : item.name;
@@ -158,6 +162,7 @@ export async function walk(
       }
       if (st.isSymbolicLink()) continue;
       if (!st.isDirectory() && !st.isFile()) continue;
+      if (st.isFile()) inspectFile?.(name, st);
       entries.push({
         path: name,
         name: item.name,
@@ -197,19 +202,48 @@ export async function walk(
 }
 export async function openSafe(root: string, rel: string, flags = 'r') {
   const anchor = await anchored(root, rel);
+  try {
+    return await openTarget(anchor.target, flags);
+  } finally {
+    await anchor.close();
+  }
+}
+
+// A serial reader can keep one Linux parent pinned across adjacent siblings.
+export function snapshotReader(root: string) {
+  let anchor: Awaited<ReturnType<typeof anchored>> | undefined;
+  let parent = '';
+  return {
+    async open(rel: string) {
+      if (process.platform !== 'linux') return openSafe(root, rel);
+      relativePath(rel, false);
+      const dir = path.dirname(rel);
+      if (!anchor || dir !== parent) {
+        await anchor?.close();
+        anchor = undefined;
+        anchor = await anchored(root, rel);
+        parent = dir;
+      }
+      return openTarget(path.join(path.dirname(anchor.target), path.basename(rel)), 'r');
+    },
+    close: () => anchor?.close(),
+  };
+}
+
+async function openTarget(target: string, flags: string) {
   let handle;
   try {
     handle = await fs.open(
-      anchor.target,
-      flags === 'r' ? constants.O_RDONLY | (constants.O_NOFOLLOW || 0) : flags,
+      target,
+      flags === 'r'
+        ? constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)
+        : flags,
     );
   } catch (caughtError) {
     const e = caughtError as AppError;
     if (e.code === 'ELOOP') fail(403, '不允许访问符号链接');
     if (e.code === 'ENOENT') fail(404, '文件不存在');
     throw e;
-  } finally {
-    await anchor.close();
   }
   const st = await handle.stat();
   if (!st.isFile()) {
@@ -217,6 +251,39 @@ export async function openSafe(root: string, rel: string, flags = 'r') {
     fail(400, '只能读取普通文件');
   }
   return { handle, stat: st };
+}
+// The caller keeps the parent anchor open. Bound reads to the observed size
+// even if a concurrent tool keeps appending to the destination.
+export async function matchesUpload(target: string, size: number, digest: string) {
+  const { handle, stat } = await openTarget(target, 'r');
+  try {
+    if (stat.size !== size) return false;
+    const hash = createHash('sha256');
+    const buffer = Buffer.alloc(Math.min(size, 128 * 1024));
+    for (let offset = 0; offset < size; ) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        0,
+        Math.min(buffer.length, size - offset),
+        offset,
+      );
+      if (!bytesRead) return false;
+      hash.update(buffer.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+    if (hash.digest('hex') !== digest) return false;
+    const current = await fs.lstat(target);
+    return (
+      current.isFile() &&
+      current.dev === stat.dev &&
+      current.ino === stat.ino &&
+      current.size === size &&
+      current.ctimeMs === stat.ctimeMs &&
+      current.mtimeMs === stat.mtimeMs
+    );
+  } finally {
+    await handle.close();
+  }
 }
 export async function etag(root: string, rel: string) {
   const { handle } = await openSafe(root, rel);

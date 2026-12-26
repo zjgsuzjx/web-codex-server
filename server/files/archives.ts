@@ -11,7 +11,7 @@ interface NativeStatus {
 }
 import type { PathLike, ReadStream } from 'fs';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -25,7 +25,7 @@ import type { AppError } from '../../shared/contracts/errors.ts';
 import type { ProtocolRecord } from '../../shared/contracts/protocol.ts';
 import { archiveExtension } from '../../shared/files/archive-formats.ts';
 import { USER_FILE_ENTRY_LIMIT, fileEntryLimitMessage } from '../../shared/files/file-limits.ts';
-import { anchored, fail, makeParents, relativePath, safePath } from './files.ts';
+import { anchored, fail, makeParents, matchesUpload, relativePath, safePath } from './files.ts';
 
 const invalidArchive = '压缩包无效、损坏、加密或使用了不支持的压缩方式';
 
@@ -134,7 +134,7 @@ async function stageTar(
   filters: Transform[] = [],
 ) {
   const extract = tar.extract(),
-    entries: { path: string; directory: boolean; size: number }[] = [],
+    entries: { path: string; directory: boolean; size: number; sha256?: string }[] = [],
     names = new Set();
   let total = 0,
     actual = 0,
@@ -176,6 +176,7 @@ async function stageTar(
       if (header.size > maxFile || (total += header.size) > maxBytes)
         fail(413, '解压后文件大小超过存储配额或单文件上限');
       await makeParents(staging, rel + (directory ? '/placeholder' : ''));
+      const hash = directory ? undefined : createHash('sha256');
       if (directory) stream.resume();
       else {
         let count = 0;
@@ -183,6 +184,7 @@ async function stageTar(
           transform(chunk, encoding, callback) {
             count += chunk.length;
             actual += chunk.length;
+            hash!.update(chunk);
             callback(
               count > maxFile || actual > maxBytes
                 ? Object.assign(new Error('解压后文件大小超过存储配额或单文件上限'), {
@@ -202,7 +204,7 @@ async function stageTar(
         }
         if (count !== header.size) fail(400, invalidArchive);
       }
-      entries.push({ path: rel, directory, size: header.size });
+      entries.push({ path: rel, directory, size: header.size, sha256: hash?.digest('hex') });
       onProgress?.(entries.length, 0);
       next();
     })().catch((error) => {
@@ -234,7 +236,7 @@ export async function stageZip(
       e ? reject(e) : resolve(z),
     ),
   ).catch(() => fail(400, 'ZIP 无效或已损坏'));
-  const entries: { path: string; directory: any; size: any }[] = [],
+  const entries: { path: string; directory: any; size: any; sha256?: string }[] = [],
     names = new Set();
   let total = 0,
     actual = 0;
@@ -256,6 +258,7 @@ export async function stageZip(
           if (entry.uncompressedSize > maxFile || (total += entry.uncompressedSize) > maxBytes)
             fail(413, '解压后文件大小超过存储配额或单文件上限');
           await makeParents(staging, `${rel}${directory ? '/placeholder' : ''}`);
+          const hash = directory ? undefined : createHash('sha256');
           if (!directory) {
             const stream = await new Promise<Readable>((r, j) =>
               zip.openReadStream(entry, (e: any, s: any) => (e ? j(e) : r(s))),
@@ -267,6 +270,7 @@ export async function stageZip(
                 count += chunk.length;
                 actual += chunk.length;
                 crc = crc32(chunk, crc);
+                hash!.update(chunk);
                 cb(
                   count > maxFile || actual > maxBytes ? new Error('解压数据超过上限') : null,
                   chunk,
@@ -281,7 +285,12 @@ export async function stageZip(
             }
             if (crc !== entry.crc32) fail(400, 'ZIP 文件校验失败');
           }
-          entries.push({ path: rel, directory, size: entry.uncompressedSize });
+          entries.push({
+            path: rel,
+            directory,
+            size: entry.uncompressedSize,
+            sha256: hash?.digest('hex'),
+          });
           onProgress?.(entries.length, zip.entryCount);
           zip.readEntry();
         })().catch(reject);
@@ -351,7 +360,12 @@ export async function publishZip(
   {
     policy = 'ask',
     beforePublish,
-  }: { policy?: string; beforePublish?: (plan: ProtocolRecord) => Promise<void> } = {},
+    cachedHash,
+  }: {
+    policy?: string;
+    beforePublish?: (plan: ProtocolRecord) => Promise<void>;
+    cachedHash?: (root: string, name: string, stat: import('node:fs').Stats) => string | undefined;
+  } = {},
 ) {
   const plan = await uploadPlan(root, entries, policy);
   if (plan.conflicts.length && policy === 'ask') {
@@ -365,30 +379,52 @@ export async function publishZip(
     throw error;
   }
   await beforePublish?.(plan);
+  const existing = new Set(plan.conflicts.filter((c) => c.overwrite).map((c) => c.path));
   const published = [];
+  let unchanged = 0,
+    overwritten = 0;
   try {
     for (const entry of plan.entries) {
-      await makeParents(root, entry.path + (entry.directory ? '/placeholder' : ''));
+      // Existing targets already have parents. anchored() revalidates them below.
+      if (!existing.has(entry.path))
+        await makeParents(root, entry.path + (entry.directory ? '/placeholder' : ''));
       if (entry.directory) continue;
+      const source = entry.source || path.join(staging, entry.path);
       const anchor = await anchored(root, entry.path);
       let backup,
         keep = false;
       try {
         if (policy === 'overwrite') {
-          try {
-            const stat = await fs.lstat(anchor.target);
+          const stat = await fs.lstat(anchor.target).catch((error: AppError) => {
+            if (error.code !== 'ENOENT') throw error;
+            return null;
+          });
+          if (stat) {
             if (!stat.isFile() || stat.isSymbolicLink())
               fail(409, '目标文件类型已变化，请重新上传');
+            // Check before making a backup hard link, which itself changes ctime.
+            if (entry.sha256 && stat.size === entry.size) {
+              const known = cachedHash?.(root, entry.path, stat);
+              const same =
+                known !== undefined
+                  ? known === entry.sha256
+                  : await matchesUpload(anchor.target, stat.size, entry.sha256);
+              if (same) {
+                const staged = await fs.lstat(source);
+                if (!staged.isFile() || staged.size !== entry.size)
+                  fail(409, '上传文件已变化，请重新上传');
+                unchanged++;
+                continue;
+              }
+            }
             backup = path.join(staging, `.backup-${randomUUID()}`);
             await fs.link(anchor.target, backup);
-          } catch (caughtError) {
-            const e = caughtError as AppError;
-            if (e.code !== 'ENOENT') throw e;
           }
         }
-        const source = entry.source || path.join(staging, entry.path);
-        if (backup) await fs.rename(source, anchor.target);
-        else await fs.link(source, anchor.target);
+        if (backup) {
+          await fs.rename(source, anchor.target);
+          overwritten++;
+        } else await fs.link(source, anchor.target);
         published.push({ path: entry.path, backup });
         keep = true;
       } finally {
@@ -416,9 +452,10 @@ export async function publishZip(
     for (const { backup } of published) if (backup) await fs.rm(backup, { force: true });
   }
   return {
-    extracted: plan.entries.length,
-    uploaded: plan.entries.filter((e) => !e.directory).length,
+    extracted: plan.entries.length - unchanged,
+    uploaded: published.length,
     skipped: plan.skipped,
-    overwritten: plan.overwritten,
+    overwritten,
+    unchanged,
   };
 }
