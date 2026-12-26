@@ -13,9 +13,7 @@ import { USER_FILE_ENTRY_LIMIT, fileEntryLimit } from '../../shared/files/file-l
 import { changeFileFilter, generatedChangePath } from '../files/change-files.ts';
 import { snapshotReader, walk } from '../files/files.ts';
 
-function version(st: import('node:fs').Stats) {
-  return [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs, st.mode].join(':');
-}
+import { SnapshotIndex, version, watchTurn } from './snapshot-index.ts';
 
 const skipNames = new Set(['.git', 'node_modules', '.venv']);
 const sourcePriority = (name: string) =>
@@ -94,12 +92,14 @@ export async function projectSnapshot(
     maxEntries = USER_FILE_ENTRY_LIMIT,
     baseline,
     cache,
+    observe,
   }: {
     maxFile?: number;
     maxBytes?: number;
     maxEntries?: number | null;
     baseline?: ProtocolRecord;
     cache?: ProtocolRecord;
+    observe?: (dir: string) => void;
   } = {},
 ) {
   const files = new Map();
@@ -109,13 +109,37 @@ export async function projectSnapshot(
   }));
   let used = 0;
   try {
-    const policy = await changeFileFilter(root, baseline);
     const versions = new Map<string, string>();
-    const entries = await walk(root, maxEntries, '', {
-      skipNames,
-      ...policy,
-      inspectFile: (name, stat) => versions.set(name, version(stat)),
-    });
+    const prior = cache ?? baseline;
+    let index: SnapshotIndex | undefined = prior?.index;
+    let entries = await index?.check(root, maxEntries, versions, observe);
+    if (!entries) {
+      const building = new SnapshotIndex(root);
+      const policy = await changeFileFilter(root, baseline);
+      entries = await walk(root, maxEntries, '', {
+        skipNames,
+        filter: policy.filter,
+        inspectDirectory: (rel, dir) => {
+          building.enter(rel, dir);
+          observe?.(dir);
+        },
+        enterDirectory: (rel, items) => {
+          if (items.some((item) => item.name === '.git' || item.name === '.gitignore'))
+            building.valid = false;
+          return policy.enterDirectory(rel, items);
+        },
+        inspectFile: (name, stat) => versions.set(name, version(stat)),
+      });
+      index = building.finish(entries);
+    } else if (
+      prior &&
+      prior.maxFile === maxFile &&
+      prior.maxBytes === maxBytes &&
+      prior.files.size === entries.length &&
+      entries.every((entry) => prior.files.get(entry.path)?.version === versions.get(entry.path))
+    ) {
+      return { files: prior.files, index, maxFile, maxBytes };
+    }
     // Source baselines come before large assets; unchanged files share their
     // immutable baseline instead of consuming a second snapshot's text budget.
     entries.sort(
@@ -128,8 +152,17 @@ export async function projectSnapshot(
       const results = await Promise.all(
         batch.map((entry, index) => {
           if (entry.type !== 'file') return null;
+          if (entry.size! > maxFile)
+            return {
+              size: entry.size,
+              modified: entry.modified,
+              version: versions.get(entry.path),
+              content: null,
+              reason: '文件超过单文件逐行预览大小限制。',
+            };
           const previous = baseline?.files.get(entry.path);
-          const cached = previous ?? cache?.files.get(entry.path);
+          const latest = cache?.files.get(entry.path);
+          const cached = latest?.version === versions.get(entry.path) ? latest : previous;
           // A cached path alone is insufficient. Recheck identity, timestamps and size.
           if (
             cached?.hash &&
@@ -162,7 +195,7 @@ export async function projectSnapshot(
         }
       }
     }
-    return { files };
+    return { files, index, maxFile, maxBytes };
   } catch {
     return { files, warning: '项目快照读取不完整，无法计算完整的本轮净变更。' };
   } finally {
@@ -175,7 +208,7 @@ export function compareSnapshots(
   after: ProtocolRecord,
   moves = new Map(),
 ): FileChange[] {
-  if (before.warning || after.warning) return [];
+  if (before.warning || after.warning || before.files === after.files) return [];
   const renamed = [],
     consumed = new Set(),
     candidates = new Map(moves);
@@ -262,8 +295,24 @@ export function createTurnChanges({
   delay?: number;
 }) {
   const states = new Map<string, ProtocolRecord>();
-  // Bound idle retention to one project's initial text budget.
-  let last: { root: string; files: Map<string, ProtocolRecord> } | undefined;
+  // LRU shared across projects, bounded independently of active turn baselines.
+  const recent = new Map<string, { snapshot: ProtocolRecord; bytes: number }>();
+  let warming: { root: string; done: Promise<void>; discard: boolean } | undefined;
+  function remember(project: string, value: ProtocolRecord) {
+    if (closed || value.warning || value.files.size > 20000) return;
+    let bytes = 0;
+    for (const [name, file] of value.files)
+      bytes += 512 + 2 * (name.length + (file.content?.length || 0));
+    recent.delete(project);
+    recent.set(project, { snapshot: value, bytes });
+    let total = 0;
+    for (const item of recent.values()) total += item.bytes;
+    while (recent.size > 4 || total > 80 * 1024 * 1024) {
+      const oldest = recent.keys().next().value!;
+      total -= recent.get(oldest)!.bytes;
+      recent.delete(oldest);
+    }
+  }
   let closed = false;
   const key = (uid: any, tid: any) => `${uid}:${tid}`;
   const row = (tid: any, turnId: any) =>
@@ -321,7 +370,9 @@ export function createTurnChanges({
         const after = await snapshot(state.root, {
           maxEntries: fileEntryLimit(store.user(state.user.id) || state.user),
           baseline: state.before,
+          cache: state.latest,
         });
+        if (!after.warning) state.latest = after;
         if (closed || state.again || !state.turnId) continue;
         const warning = state.before.warning || after.warning;
         const native = unifiedChanges(state.nativeDiff, state.cwd).filter(
@@ -356,9 +407,45 @@ export function createTurnChanges({
       });
     return state.running;
   }
+  function schedule(state: ProtocolRecord) {
+    if (closed || !state.turnId || state.status !== 'inProgress' || state.timer) return;
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      if (closed || state.status !== 'inProgress') return;
+      if (state.running) {
+        schedule(state);
+        return;
+      }
+      void refresh(state);
+    }, delay);
+    state.timer.unref?.();
+  }
   return {
+    warm(user: StoredUser, project: string) {
+      if (
+        closed ||
+        warming ||
+        recent.has(project) ||
+        [...states.values()].some((state) => state.root === project)
+      )
+        return;
+      const task = { root: project, done: Promise.resolve(), discard: false };
+      warming = task;
+      task.done = snapshot(project, { maxEntries: fileEntryLimit(user) })
+        .then((result) => {
+          if (!task.discard && !result.warning) remember(project, result);
+        })
+        .catch(() => {})
+        .finally(() => {
+          warming = undefined;
+        });
+    },
+    forget(project: string) {
+      recent.delete(project);
+      if (warming?.root === project) warming.discard = true;
+    },
     cachedHash(project: string, name: string, stat: import('node:fs').Stats): string | undefined {
-      const file = last?.root === project ? last.files.get(name) : undefined;
+      const file = recent.get(project)?.snapshot.files.get(name);
       return file?.version === version(stat) ? file.hash : undefined;
     },
     busy(uid?: string, ids?: Set<string>) {
@@ -380,16 +467,20 @@ export function createTurnChanges({
         turnId: null,
         moves: new Map(),
       };
-      state.before = await snapshot(state.root, {
-        maxEntries: fileEntryLimit(user),
-        cache: last?.root === state.root ? last : undefined,
-      });
-      if (
-        !state.before.warning &&
-        state.before.files.size >= 100 &&
-        state.before.files.size <= 20000
-      )
-        last = { root: state.root, files: state.before.files };
+      if (warming && warming.root === state.root) await warming.done;
+      const watcher = watchTurn(() => schedule(state));
+      state.stopWatching = watcher.close;
+      try {
+        state.before = await snapshot(state.root, {
+          maxEntries: fileEntryLimit(user),
+          cache: recent.get(state.root)?.snapshot,
+          observe: watcher.add,
+        });
+      } catch (error) {
+        watcher.close();
+        throw error;
+      }
+      remember(state.root, state.before);
       states.set(id, state);
     },
     bind(user: StoredUser, thread: Thread & ProtocolRecord, turnId: any) {
@@ -398,13 +489,17 @@ export function createTurnChanges({
     },
     cancel(user: StoredUser, thread: Thread & ProtocolRecord) {
       const state = states.get(key(user.id, thread.id));
-      if (state && !state.turnId) states.delete(key(user.id, thread.id));
+      if (state && !state.turnId) {
+        state.stopWatching();
+        states.delete(key(user.id, thread.id));
+      }
     },
     observe(uid: any, event: ProtocolRecord) {
       if (closed) return;
       if (event.method === 'connection/lost') {
         for (const state of states.values())
           if (state.user.id === uid) {
+            state.stopWatching();
             state.status = 'failed';
             clearTimeout(state.timer);
             if (state.turnId) void refresh(state);
@@ -467,6 +562,7 @@ export function createTurnChanges({
         }
       }
       if (event.method === 'turn/completed' || event.method === 'connection/lost') {
+        state.stopWatching();
         state.status = p.turn?.status || 'failed';
         clearTimeout(state.timer);
         if (state.turnId) void refresh(state);
@@ -476,13 +572,7 @@ export function createTurnChanges({
         (event.method === 'item/completed' &&
           ['fileChange', 'commandExecution'].includes(p.item?.type))
       ) {
-        if (!state.timer) {
-          state.timer = setTimeout(() => {
-            state.timer = null;
-            if (state.turnId) void refresh(state);
-          }, delay);
-          state.timer.unref?.();
-        }
+        schedule(state);
       }
     },
     summary(thread: Thread & ProtocolRecord, turn: Turn) {
@@ -513,10 +603,14 @@ export function createTurnChanges({
     },
     async close() {
       closed = true;
-      for (const state of states.values()) clearTimeout(state.timer);
+      for (const state of states.values()) {
+        state.stopWatching();
+        clearTimeout(state.timer);
+      }
+      await warming?.done;
       await Promise.all([...states.values()].map((state) => state.running));
       states.clear();
-      last = undefined;
+      recent.clear();
     },
   };
 }

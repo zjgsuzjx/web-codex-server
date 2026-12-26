@@ -82,7 +82,7 @@ import PermissionPicker from '../features/chat/components/PermissionPicker.tsx';
 import ThinkingStatus from '../features/chat/components/ThinkingStatus.tsx';
 import UserInputRequests from '../features/chat/components/UserInputRequests.tsx';
 import { createCompletionNotice } from '../features/chat/lib/completion-notice.ts';
-import { historyPause, mergeHistoryPage } from '../features/chat/lib/conversation-history.ts';
+import { mergeHistoryPage } from '../features/chat/lib/conversation-history.ts';
 import {
   applyDeltas,
   applyLifecycle,
@@ -219,7 +219,11 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     [filesLoading, setFilesLoading] = useState(false),
     [toolBusy, setToolBusy] = useState<string | null>(null),
     [commandBusy, setCommandBusy] = useState(false);
-  const [historyStatus, setHistoryStatus] = useState<{ loading?: boolean; error?: string }>({}),
+  const [historyStatus, setHistoryStatus] = useState<{
+      more?: boolean;
+      loading?: boolean;
+      error?: string;
+    }>({}),
     [visibleFrom, setVisibleFrom] = useState<string | null>(null);
   const historyAbort = useRef<AbortController>(undefined!),
     historyRetry = useRef<(() => Promise<void>) | null>(undefined!),
@@ -260,6 +264,12 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     autoScroll = useRef(true),
     firstReady = useRef(true),
     tabRefs = useRef(tabs);
+  const filesVisible = useRef(false),
+    refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
+    filesAbort = useRef<AbortController | undefined>(undefined),
+    turnsRef = useRef(turns);
+  turnsRef.current = turns;
+  filesVisible.current = editor || quickOpen;
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
   threadRef.current = thread;
@@ -452,15 +462,28 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     return { projects: p, threads: t };
   }
   async function refreshFiles(p: Project | null | undefined = projectRef.current) {
-    if (!p) return;
+    if (!p || !filesVisible.current || projectRef.current?.id !== p.id) return;
+    clearTimeout(refreshTimer.current);
+    filesAbort.current?.abort();
+    const controller = new AbortController();
+    filesAbort.current = controller;
     const request = ++filesRequest.current;
     setFilesLoading(true);
     try {
-      const list = await api<FileEntry[]>(`/projects/${p.id}/files`);
+      const list = await api<FileEntry[]>(`/projects/${p.id}/files?depth=1`, {
+        signal: controller.signal,
+      });
       if (projectRef.current?.id === p.id && request === filesRequest.current) setFiles(list);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
     } finally {
       if (request === filesRequest.current) setFilesLoading(false);
     }
+  }
+  function scheduleFilesRefresh() {
+    if (!filesVisible.current) return;
+    clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(() => void refreshFiles().catch(() => {}), 250);
   }
   async function syncThread(t: Thread | null | undefined = threadRef.current, initial = false) {
     if (!t) return;
@@ -474,33 +497,44 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     setHistoryStatus({});
     const current = () =>
       !signal.aborted && threadRef.current?.id === t.id && request === threadRequest.current;
-    async function loadOlder(startCursor: any) {
-      if (!current()) return;
+    function offerOlder(cursor?: string) {
+      historyRetry.current = cursor ? () => loadOlder(cursor) : null;
+      setHistoryStatus({ more: !!cursor });
+    }
+    async function loadOlder(cursor: string) {
+      if (!current() || !historyRetry.current) return;
       historyRetry.current = null;
       setHistoryStatus({ loading: true });
-      let cursor = startCursor;
       try {
-        while (cursor && current()) {
-          await historyPause(signal);
-          if (!current()) return;
+        // Reconnect can return a cursor overlapping pages already on screen.
+        const seen = new Set<string>();
+        while (current()) {
+          if (seen.has(cursor)) throw new Error('历史记录分页未前进，请重试');
+          seen.add(cursor);
           const r = await api(
             `/threads/${t!.id}?limit=${olderTurnLimit}&cursor=${encodeURIComponent(cursor)}`,
             { signal },
           );
           if (!current()) return;
-          if (r.nextCursor === cursor) throw new Error('历史记录分页未前进，请重试');
-          setTurns((prev) => mergeHistoryPage(prev, r.thread.turns || [], true));
+          if (r.nextCursor && seen.has(r.nextCursor)) throw new Error('历史记录分页未前进，请重试');
+          const existing = new Set(turnsRef.current.map((turn) => turn.id));
+          const page: Turn[] = r.thread.turns || [];
+          const added = page.filter((turn) => !existing.has(turn.id));
+          if (added.length) {
+            rememberScroll();
+            setTurns((prev) => mergeHistoryPage(prev, page, true));
+            setVisibleFrom(added[Math.max(0, added.length - recentTurnLimit)].id);
+          }
+          if (added.length || !r.nextCursor) {
+            offerOlder(r.nextCursor);
+            return;
+          }
           cursor = r.nextCursor;
         }
-        if (current()) {
-          historyRetry.current = null;
-          setHistoryStatus({});
-        }
       } catch {
-        if (current()) {
-          historyRetry.current = () => loadOlder(cursor);
-          setHistoryStatus({ error: '较早记录加载失败，已显示的对话可继续使用。' });
-        }
+        if (!current()) return;
+        setHistoryStatus({ error: '较早记录加载失败，已显示的对话可继续使用。' });
+        historyRetry.current = () => loadOlder(cursor);
       }
     }
     try {
@@ -548,7 +582,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
             : null)
         );
       });
-      if (r.nextCursor) void loadOlder(r.nextCursor);
+      offerOlder(r.nextCursor);
     } catch (caughtError) {
       const e = caughtError as AppError;
       if (current()) throw e;
@@ -717,18 +751,18 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     if (e.method === 'turn/started') {
       if (!completedTurns.current.has(p.turn.id)) setActiveTurn(p.turn.id);
       setTurns((prev) => applyLifecycle(prev, e));
-    } else if (e.method === 'turn/changes/updated') setTurns((prev) => applyLifecycle(prev, e));
-    else if (e.method === 'turn/plan/updated') setTurns((prev) => applyLifecycle(prev, e));
+    } else if (e.method === 'turn/changes/updated') {
+      setTurns((prev) => applyLifecycle(prev, e));
+      if (p.changes?.files?.length || p.changes?.warning) scheduleFilesRefresh();
+    } else if (e.method === 'turn/plan/updated') setTurns((prev) => applyLifecycle(prev, e));
     else if (e.method === 'turn/completed') {
       setActiveTurn((current) => (current === p.turn.id ? null : current));
       setTurns((prev) => applyLifecycle(prev, e));
       if (p.turn.status === 'failed')
         notify(p.turn.error?.message || 'Codex 执行失败，请检查账号配置', true);
-      refreshFiles().catch(() => {});
     } else if (e.method === 'item/started' || e.method === 'item/completed') {
       setTurns((prev) => applyLifecycle(prev, e));
-      if (e.method === 'item/completed' && p.item.type === 'fileChange')
-        refreshFiles().catch(() => {});
+      if (e.method === 'item/completed' && p.item.type === 'fileChange') scheduleFilesRefresh();
     } else if (
       [
         'item/agentMessage/delta',
@@ -821,8 +855,20 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     return () => document.removeEventListener('keydown', keydown);
   }, [editor, editorFullscreen]);
   useEffect(() => {
-    if (project) refreshFiles(project).catch((e) => notify(e.message, true));
+    if (!project) return;
+    const timer = setTimeout(() => {
+      void api(`/projects/${project.id}/warm`, { method: 'POST' }).catch(() => {});
+    }, 350);
+    return () => clearTimeout(timer);
   }, [project?.id]);
+  useEffect(() => {
+    if (project && (editor || quickOpen))
+      refreshFiles(project).catch((e) => notify(e.message, true));
+    return () => {
+      clearTimeout(refreshTimer.current);
+      filesAbort.current?.abort();
+    };
+  }, [project?.id, editor || quickOpen]);
   useEffect(() => {
     setQuickOpen(false);
     setQuickOpenFocus(null);
@@ -874,7 +920,13 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     historyStatus,
   ]);
   function showOlder() {
+    if (!visibleStart && !historyStatus.more) return;
+    autoScroll.current = false;
     rememberScroll();
+    if (!visibleStart) {
+      void historyRetry.current?.();
+      return;
+    }
     setVisibleFrom(turns[Math.max(0, visibleStart - recentTurnLimit)]?.id || null);
   }
   useEffect(() => {
@@ -1936,7 +1988,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                   if (
                     !autoScroll.current &&
                     (e.target as HTMLInputElement).scrollTop < 160 &&
-                    visibleStart > 0
+                    (visibleStart > 0 || historyStatus.more)
                   )
                     showOlder();
                 }}
@@ -2001,7 +2053,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                 ) : (
                   <div className="messages" ref={messagesRef} key={thread?.id}>
                     <div className="history-status">
-                      {visibleStart > 0 && (
+                      {(visibleStart > 0 || historyStatus.more) && (
                         <button type="button" onClick={showOlder}>
                           查看更早记录
                         </button>
@@ -2009,7 +2061,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                       {historyStatus.loading && (
                         <span role="status">
                           <LoaderCircle size={13} className="spin" />
-                          正在后台加载较早记录…
+                          正在加载较早记录…
                         </span>
                       )}
                       {historyStatus.error && (

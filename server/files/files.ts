@@ -1,5 +1,7 @@
 import type { FileEntry } from '../../shared/contracts/domain.ts';
 interface WalkOptions {
+  shallow?: boolean;
+  inspectDirectory?: (path: string, dir: string) => void;
   enterDirectory?: (path: string, items: import('node:fs').Dirent[]) => Promise<void>;
   inspectFile?: (path: string, stat: import('node:fs').Stats) => void;
   skipNames?: Set<string>;
@@ -135,10 +137,19 @@ export async function walk(
   root: string,
   max: number | null = USER_FILE_ENTRY_LIMIT,
   start: string = '',
-  { skipNames, pruneNames, filter, enterDirectory, inspectFile }: WalkOptions = {},
+  {
+    shallow,
+    skipNames,
+    pruneNames,
+    filter,
+    enterDirectory,
+    inspectFile,
+    inspectDirectory,
+  }: WalkOptions = {},
 ) {
   const entries: FileEntry[] = [];
   async function visit(rel: string, dir: string) {
+    inspectDirectory?.(rel, dir);
     const items = await fs.readdir(dir, { withFileTypes: true });
     await enterDirectory?.(rel, items);
     for (const item of items) {
@@ -172,7 +183,7 @@ export async function walk(
         created: Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : null,
       });
       if (max != null && entries.length > max) fail(413, fileEntryLimitMessage(max));
-      if (st.isDirectory() && !pruneNames?.has(item.name)) {
+      if (!shallow && st.isDirectory() && !pruneNames?.has(item.name)) {
         if (process.platform === 'linux') {
           const handle = await openDirectory(target);
           try {

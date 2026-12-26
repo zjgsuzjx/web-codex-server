@@ -94,6 +94,15 @@ test('authenticated projects, safe files, websocket uploads, and Codex routing',
         const url = `/projects/${p.id}/files?path=search-fixture`;
         const ordinary = (await request(url, 'GET', null, a)).data;
         assert.ok(ordinary.some(entry => entry.path.includes('/.hidden/')));
+        const shallow = (await request(url + '&depth=1', 'GET', null, a)).data;
+        assert.equal(shallow.length, 3);
+        assert.ok(shallow.some(entry => entry.path === 'search-fixture/.hidden' && entry.lazy));
+        assert.ok(!shallow.some(entry => entry.path.includes('/.hidden/')));
+        const child = await request(url + '/.hidden&depth=1', 'GET', null, a);
+        assert.deepEqual(child.data.map(entry => entry.path), ['search-fixture/.hidden/nested']);
+        assert.equal((await request(url + '&depth=1', 'GET', null, b)).status, 404);
+        assert.equal((await request('/projects/'+p.id+'/warm','POST',{},b)).status,404);
+        assert.equal((await request('/projects/'+p.id+'/warm','POST',{},a)).status,200);
         const search = await request(url + '&excludeHidden=true', 'GET', null, a);
         assert.equal(search.status, 200);
         assert.deepEqual(search.data.map(entry => entry.path), ['search-fixture/.env', 'search-fixture/visible.txt']);

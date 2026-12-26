@@ -308,3 +308,84 @@ test('tracker captures shell changes, persists history, forks it and flushes the
     assert.equal(restored.details(thread, 'turn-one').added, 2); await restored.close(); reopened.db.close();
   } finally { await tracker.close(); try { store.db.close(); } catch {} await fs.rm(dir, { recursive: true, force: true }); }
 });
+
+test('warm-up is shared with the first send, scoped per project, bounded and evicted on deletion', async () => {
+  const calls = [];
+  const fixture = await trackingFixture({
+    root: (_user, thread) => thread.project_id,
+    snapshot: async (project, options) => {
+      calls.push([project, options.cache?.files.get('file')?.hash]);
+      return { files: new Map([['file', {hash: project}]]) };
+    },
+  });
+  const {tracker, user, thread} = fixture;
+  const send = async project_id => {
+    await tracker.begin(user, {...thread, project_id});
+    tracker.cancel(user, thread);
+  };
+  try {
+    tracker.warm(user,'A');
+    tracker.warm(user,'A');
+    await send('A');
+    await send('B');
+    await send('A');
+    assert.deepEqual(calls, [['A',undefined],['A','A'],['B',undefined],['A','A']]);
+    tracker.forget('A');
+    await send('A');
+    assert.equal(calls.at(-1)[1],undefined);
+    for (const id of ['C','D','E','F','A']) await send(id);
+    assert.equal(calls.at(-1)[1],undefined);
+  } finally {await fixture.close();}
+});
+
+test('snapshot index validates edits, adds, deletes, symlinks, limits and scope changes', {skip:process.platform!=='linux'}, async () => {
+  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'sv-index-'));
+  const root=path.join(temp,'project'), nested=path.join(root,'nested'), target=path.join(nested,'a.js');
+  try {
+    await fs.mkdir(nested,{recursive:true});
+    await fs.writeFile(target,'aaaa');
+    await fs.writeFile(path.join(root,'b.js'),'bbbb');
+    const first=await projectSnapshot(root);
+    assert.ok(first.index);
+    const warm=await projectSnapshot(root,{cache:first});
+    assert.equal(warm.files,first.files);
+    assert.ok((await projectSnapshot(root,{cache:first,maxEntries:1})).warning);
+    await new Promise(r=>setTimeout(r,20));
+    await fs.writeFile(target,'zzzz');
+    const edit=await projectSnapshot(root,{cache:first});
+    assert.equal(edit.files.get('nested/a.js').content,'zzzz');
+    assert.equal(edit.files.get('b.js'),first.files.get('b.js'));
+    await fs.writeFile(path.join(nested,'new.cs'),'new');
+    await fs.unlink(target);
+    const changed=await projectSnapshot(root,{cache:edit});
+    assert.deepEqual([...changed.files.keys()].sort(),['b.js','nested/new.cs']);
+    await fs.rename(nested,path.join(temp,'outside'));
+    await fs.symlink(path.join(temp,'outside'),nested);
+    const safe=await projectSnapshot(root,{cache:changed});
+    assert.deepEqual([...safe.files.keys()],['b.js']);
+    await fs.writeFile(path.join(root,'.gitignore'),'b.js\n');
+    const ignored=await projectSnapshot(root,{cache:safe});
+    assert.equal(ignored.files.has('b.js'),false);
+    assert.equal(ignored.index,undefined);
+  } finally {await fs.rm(temp,{recursive:true,force:true});}
+});
+
+test('live directory change events coalesce and completion verifies the final version', {skip:process.platform!=='linux'}, async () => {
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sv-turn-watch-'));
+  const events=[];
+  const fixture=await trackingFixture({root:()=>root,delay:80,emit:(_uid,event)=>events.push(event)});
+  const {tracker,user,thread}=fixture;
+  try{
+    const file=path.join(root,'src','main.cs');
+    await fs.mkdir(path.dirname(file)); await fs.writeFile(file,'original\n');
+    await tracker.begin(user,thread); tracker.bind(user,thread,'watched');
+    for(let i=0;i<4;i++)await fs.writeFile(file,'changed '+i+'\n');
+    for(let i=0;i<200&&!events.length;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(events.length,1);
+    assert.equal(events[0].params.changes.files[0].path,'src/main.cs');
+    await fs.writeFile(file,'original\n');
+    const details=await complete(fixture,'watched');
+    assert.deepEqual(details.files,[]);
+    assert.equal(details.status,'completed');
+  }finally{await fixture.close();await fs.rm(root,{recursive:true,force:true});}
+});
