@@ -42,6 +42,9 @@ export function createStore(dataDir: string) {
   db.exec(`CREATE TABLE IF NOT EXISTS user_memos(
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     content TEXT NOT NULL, version INTEGER NOT NULL, updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS user_shortcuts(
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    content TEXT NOT NULL, version INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS site_notifications(
     id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL,
     author_id TEXT NOT NULL REFERENCES users(id), created INTEGER NOT NULL);

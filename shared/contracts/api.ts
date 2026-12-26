@@ -12,6 +12,7 @@ export interface ApiResponseMap {
   '/codex/version/check': import('../settings/codex-updates.ts').CodexUpdateStatus;
   '/codex/version/install': import('../settings/codex-updates.ts').CodexUpdateStatus;
   '/memo': import('../workspace/memo.ts').MemoDocument;
+  '/shortcuts': import('../workspace/shortcuts.ts').ShortcutDocument;
   '/notifications': import('../workspace/notifications.ts').NotificationPage;
   '/notifications/snapshot': import('../workspace/notifications.ts').NotificationSnapshot;
 }

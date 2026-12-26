@@ -377,7 +377,7 @@ export default function SettingsPanel({
           )}
           {tab === 'tools' && (
             <>
-              <ShortcutSettings userId={user.id} />
+              <ShortcutSettings key={user.id} userId={user.id} />
               <div className="settings-section-heading">
                 <h4>工作区能力</h4>
                 <div className="settings-section-actions">
