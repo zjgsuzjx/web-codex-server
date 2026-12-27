@@ -380,9 +380,6 @@
 :root[data-skin='custom'] .composer-area {
   background: transparent;
 }
-:root[data-skin='custom'] .suggestion-grid > button {
-  background: var(--bg);
-}
 /* Nested modal keeps keyboard focus in the preview bar while revealing the page. */
 body:has(.appearance-full-modal) > .modal-backdrop:not(:has(.appearance-full-modal)) {
   visibility: hidden;

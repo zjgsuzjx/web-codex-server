@@ -5,6 +5,7 @@
 @import './styles/brand.css';
 @import './styles/shell.css';
 @import './styles/chat.css';
+@import './styles/prompt-ribbons.css';
 @import './styles/output.css';
 @import './styles/code-block.css';
 @import './styles/composer.css';
