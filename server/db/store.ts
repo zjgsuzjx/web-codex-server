@@ -80,6 +80,7 @@ export function createStore(dataDir: string) {
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     turn_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL,
     completed_at INTEGER, PRIMARY KEY(thread_id,turn_id));`);
+  db.exec('CREATE INDEX IF NOT EXISTS turn_activity_time ON turn_activity(thread_id, started_at)');
   db.exec(`CREATE TABLE IF NOT EXISTS turn_messages(
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     turn_id TEXT NOT NULL, text TEXT NOT NULL, attachment_ids TEXT NOT NULL,

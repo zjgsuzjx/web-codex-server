@@ -90,6 +90,7 @@ export function applyLifecycle(turns: Turn[], event: CodexEvent) {
 }
 export function applyDeltas(turns: Turn[], events: CodexEvent[]) {
   const updates = new Map<string, ProtocolRecord>();
+  const touched = new Set<string>();
   for (const { method, params: p } of events) {
     if (!p?.turnId || !p?.itemId || !p.delta) continue;
     const field =
@@ -101,6 +102,7 @@ export function applyDeltas(turns: Turn[], events: CodexEvent[]) {
             ? 'streamedReasoningContent'
             : 'streamedReasoning';
     const key = `${p.turnId}/${p.itemId}`;
+    touched.add(p.turnId);
     const item = updates.get(key) || {};
     item[field] = (item[field] || '') + p.delta;
     const parts =
@@ -134,6 +136,7 @@ export function applyDeltas(turns: Turn[], events: CodexEvent[]) {
     }
   }
   return turns.map((turn) => {
+    if (!touched.has(turn.id)) return turn;
     let changed = false;
     const items = turn.items!.map((item) => {
       const update = updates.get(`${turn.id}/${item.id}`);
