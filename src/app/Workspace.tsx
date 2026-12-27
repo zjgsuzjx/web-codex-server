@@ -13,7 +13,6 @@ import type { Settings } from '../../shared/contracts/domain.ts';
 import {
   Archive,
   Share2,
-  ArrowRight,
   ArrowUp,
   Check,
   ChevronRight,
@@ -32,7 +31,6 @@ import {
   Plus,
   Search,
   ShieldCheck,
-  Sparkles,
   Square,
   Star,
   Terminal,
@@ -108,6 +106,7 @@ import SidebarUser from '../features/workspace/components/SidebarUser.tsx';
 import WorkspaceToolbar from '../features/workspace/components/WorkspaceToolbar.tsx';
 import MemoPanel from '../features/memo/components/MemoPanel.tsx';
 import type { NotificationSnapshot } from '../../shared/workspace/notifications.ts';
+import PromptRibbons from '../features/workspace/components/PromptRibbons.tsx';
 import WorkspaceWelcome from '../features/workspace/components/WorkspaceWelcome.tsx';
 import useConversationScroll from '../hooks/useConversationScroll.ts';
 import { LiveSocket } from '../lib/socket.ts';
@@ -2004,42 +2003,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                     </div>
                     <h1>今天，想创造些什么？</h1>
                     {project ? (
-                      <div className="suggestion-grid">
-                        {[
-                          {
-                            icon: Code2,
-                            title: '从一个想法开始',
-                            text: '帮我梳理项目需求，并制定一个可执行的开发计划。',
-                          },
-                          {
-                            icon: Search,
-                            title: '读懂现有代码',
-                            text: '请分析项目结构，介绍关键模块及其工作方式。',
-                          },
-                          {
-                            icon: ShieldCheck,
-                            title: '发现并修复问题',
-                            text: '请检查项目代码中可能存在的 bug，说明原因并给出修复。',
-                          },
-                          {
-                            icon: Sparkles,
-                            title: '把体验再打磨一下',
-                            text: '请检查项目的用户体验，提出并实现最有价值的改进。',
-                          },
-                        ].map((s) => (
-                          <Tooltip key={s.title} title={s.title} description={s.text}>
-                            <button type="button" onClick={() => setInput(s.text)}>
-                              <s.icon size={18} className="suggestion-icon" aria-hidden="true" />
-                              <strong>{s.title}</strong>
-                              <ArrowRight
-                                size={14}
-                                className="suggestion-arrow"
-                                aria-hidden="true"
-                              />
-                            </button>
-                          </Tooltip>
-                        ))}
-                      </div>
+                      <PromptRibbons userId={user.id} onPick={setInput} />
                     ) : (
                       <button
                         className="primary welcome-create"
