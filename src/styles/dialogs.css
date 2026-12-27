@@ -83,12 +83,6 @@
   flex: 1;
   color: var(--muted);
 }
-.tool-buttons {
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--ui-radius-lg);
-  margin: 0 0 20px;
-}
 .profile-info {
   display: flex;
   align-items: center;
@@ -786,34 +780,6 @@
   max-height: 330px;
   color: var(--muted);
 }
-.tool-buttons > button {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  margin: 0;
-  font-size: 13px;
-  padding: 14px 16px;
-  background: var(--bg);
-  color: var(--text);
-  min-height: 48px;
-  border-radius: 0;
-  text-align: left;
-}
-.tool-buttons > button + button {
-  border-top: 1px solid var(--line);
-}
-.tool-buttons > button:hover:not(:disabled) {
-  background: var(--ui-hover);
-}
-.tool-buttons > button > span {
-  flex: 1;
-  min-width: 0;
-}
-.tool-buttons > button > svg {
-  flex-shrink: 0;
-  color: var(--muted);
-}
 .settings-section-heading {
   display: flex;
   align-items: center;
@@ -1107,5 +1073,227 @@
   .auth-error,
   .modal-heading-icon {
     border: 1px solid CanvasText;
+  }
+}
+.capabilities {
+  container-type: inline-size;
+  font-size: 13px;
+  color: var(--text);
+}
+.cap-nav,
+.cap-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+.cap-nav button,
+.cap-grid details {
+  border-radius: var(--ui-radius-lg);
+  border: 1px solid var(--line);
+  background: var(--ui-field);
+  overflow-wrap: anywhere;
+}
+.cap-nav button,
+.cap-search,
+.cap-title,
+.cap-more,
+.cap-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cap-nav button {
+  padding: 14px;
+  text-align: left;
+  font-weight: 550;
+  height: 100%;
+  gap: 12px;
+}
+.cap-nav button svg {
+  color: var(--accent);
+  flex: none;
+}
+.cap-nav:not(.compact) svg {
+  background: var(--ui-selected);
+  box-sizing: content-box;
+  padding: 10px;
+  border-radius: var(--ui-radius);
+}
+.cap-nav small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 400;
+  margin-top: 4px;
+}
+.cap-nav.compact {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  background: var(--ui-field);
+  padding: 4px;
+  border-radius: var(--ui-radius-lg);
+}
+.cap-nav.compact button {
+  justify-content: center;
+  border-color: transparent;
+  padding: 9px 0;
+  background: transparent;
+  font-size: 12px;
+  gap: 5px;
+  color: var(--muted);
+}
+.cap-nav.compact svg {
+  color: inherit;
+}
+.cap-nav button:hover,
+.cap-grid summary:hover {
+  background: var(--ui-hover);
+}
+.cap-nav button[aria-pressed='true'] {
+  background: var(--ui-selected);
+  color: var(--accent);
+}
+.cap-search {
+  margin: 12px 0;
+  color: var(--muted);
+  font-size: 12px;
+  position: relative;
+}
+.cap-search svg {
+  position: absolute;
+  left: 12px;
+  pointer-events: none;
+}
+.cap-search input[type='search'] {
+  min-width: 0;
+  flex: 1;
+  padding: 9px 10px 9px 34px;
+  border: 1px solid var(--line);
+  background: var(--ui-field);
+  color: var(--text);
+  border-radius: var(--ui-radius);
+}
+.cap-grid details {
+  overflow: hidden;
+}
+.cap-grid details[open] {
+  grid-column: 1/-1;
+  border-color: var(--accent);
+}
+.cap-grid summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 14px;
+}
+.cap-grid summary::-webkit-details-marker {
+  display: none;
+}
+.cap-grid summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+.cap-title {
+  justify-content: space-between;
+  min-height: 22px;
+}
+.cap-avatar {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--ui-radius);
+  color: var(--accent);
+  background: var(--ui-selected);
+  font-size: 16px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.cap-more span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cap-title b {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  font-size: 14px;
+}
+.cap-title small {
+  flex: none;
+  border-radius: 20px;
+  background: var(--ui-hover);
+  color: var(--muted);
+  padding: 3px 7px;
+  font-size: 11px;
+}
+.cap-title .positive {
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+  color: var(--success);
+}
+.cap-copy,
+.cap-info {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.65;
+}
+.cap-copy {
+  margin: 8px 0 12px;
+  display: block;
+  white-space: pre-line;
+}
+details:not([open]) .cap-copy {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  height: 3.3em;
+  overflow: hidden;
+}
+.cap-grid details[open] b {
+  white-space: normal;
+}
+.cap-more {
+  justify-content: space-between;
+  color: var(--accent);
+  font-size: 12px;
+}
+details[open] .cap-more svg {
+  transform: rotate(180deg);
+}
+.cap-info {
+  padding: 0 14px 6px;
+}
+.cap-info div {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.cap-info b {
+  color: var(--text);
+  display: block;
+}
+.cap-info strong {
+  color: var(--danger);
+}
+.cap-footer {
+  justify-content: center;
+  color: var(--muted);
+  padding: 16px 0;
+  overflow-wrap: anywhere;
+}
+.cap-footer button {
+  color: var(--accent);
+  flex: none;
+}
+@container (max-width:430px) {
+  .cap-nav,
+  .cap-grid {
+    grid-template-columns: 1fr;
+  }
+  .cap-nav.compact button {
+    flex-direction: column;
   }
 }

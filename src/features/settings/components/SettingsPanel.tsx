@@ -1,21 +1,17 @@
+import CapabilityBrowser from './CapabilityBrowser.tsx';
 import ShortcutSettings from './ShortcutSettings.tsx';
 import {
-  BookOpen,
-  ChevronRight,
   Code2,
   KeyRound,
   LoaderCircle,
   LogOut,
   Monitor,
   Palette,
-  Plug,
   RefreshCw,
   Settings as SettingsIcon,
   ShieldCheck,
   Sparkles,
   SlidersHorizontal,
-  Wrench,
-  Zap,
   LayoutDashboard,
 } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -136,6 +132,7 @@ export default function SettingsPanel({
     [configError, setConfigError] = useState(false),
     [apiKey, setApiKey] = useState(''),
     [result, setResult] = useState<ProtocolRecord | null | undefined>(null),
+    [mcpRevision, setMcpRevision] = useState(0),
     [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const {
@@ -398,6 +395,7 @@ export default function SettingsPanel({
                     onClick={() =>
                       run(async () => {
                         await socket.call('config/mcpServer/reload');
+                        setMcpRevision((value) => value + 1);
                         notify('MCP 配置已重新加载');
                       })
                     }
@@ -406,34 +404,7 @@ export default function SettingsPanel({
                   </IconButton>
                 </div>
               </div>
-              <div className="tool-buttons">
-                {[
-                  { method: 'skills/list', title: '技能', icon: BookOpen },
-                  { method: 'mcpServerStatus/list', title: 'MCP 工具', icon: Wrench },
-                  { method: 'app/list', title: '连接器', icon: Plug },
-                  { method: 'experimentalFeature/list', title: '功能开关', icon: Zap },
-                ].map(({ method, title, icon: Icon }) => (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    key={method}
-                    onClick={() =>
-                      run(async () => {
-                        setResult(
-                          await socket.call(method, {
-                            limit: 100,
-                          }),
-                        );
-                      })
-                    }
-                  >
-                    <Icon size={16} />
-                    <span>{title}</span>
-                    <ChevronRight size={14} />
-                  </button>
-                ))}
-              </div>
-              {result && <pre className="settings-result">{JSON.stringify(result, null, 2)}</pre>}
+              <CapabilityBrowser socket={socket} key={mcpRevision} />
             </>
           )}
           {tab === 'profile' && (
