@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isDirtyTab, tabClosePaths, closeTabState, hasUnapprovedTabChanges, updateTabContent } from '../src/features/files/lib/editor-tabs.ts';
+import { isDirtyTab, tabClosePaths, closeTabState, hasUnapprovedTabChanges, updateTabContent, refreshSavedTab } from '../src/features/files/lib/editor-tabs.ts';
 
 const tabs = [
   { path: 'README.md', content: 'saved', original: 'saved' },
@@ -19,6 +19,18 @@ test('repeated controlled-editor notifications settle without losing edits or ch
     assert.equal(updateTabContent(updated, 'src/app.js', 'new content'), updated);
   }
   assert.equal(updateTabContent(updated, 'missing-file', 'late notification'), updated);
+});
+
+test('upload refresh updates saved content and etag without discarding edits or reopening tabs', () => {
+  const data = { content: 'new', etag: 'v2' };
+  const refreshed = refreshSavedTab(tabs, tabs[0], data);
+  assert.deepEqual(refreshed[0], { ...data, original: 'new', path: 'README.md' });
+  assert.equal(refreshSavedTab(tabs, tabs[1], data), tabs);
+  const edited = updateTabContent(tabs, tabs[0].path, 'draft');
+  assert.equal(refreshSavedTab(edited, tabs[0], data), edited);
+  assert.equal(refreshSavedTab(refreshed, tabs[0], data), refreshed);
+  const closed = tabs.slice(1);
+  assert.equal(refreshSavedTab(closed, tabs[0], data), closed);
 });
 
 test('tab close commands target the clicked tab and preserve list order', () => {

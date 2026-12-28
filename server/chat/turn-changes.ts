@@ -444,10 +444,6 @@ export function createTurnChanges({
       recent.delete(project);
       if (warming?.root === project) warming.discard = true;
     },
-    cachedHash(project: string, name: string, stat: import('node:fs').Stats): string | undefined {
-      const file = recent.get(project)?.snapshot.files.get(name);
-      return file?.version === version(stat) ? file.hash : undefined;
-    },
     busy(uid?: string, ids?: Set<string>) {
       return [...states.values()].some(
         (state) => state.running && (!uid || (state.user.id === uid && ids?.has(state.thread.id))),

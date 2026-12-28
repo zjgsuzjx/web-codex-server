@@ -2,6 +2,14 @@ import type { EditorTab } from '../../../../shared/contracts/domain.ts';
 export const isDirtyTab = (file: EditorTab) =>
   file.kind !== 'image' && file.content !== file.original;
 
+export function refreshSavedTab(tabs: EditorTab[], requested: EditorTab, data: EditorTab) {
+  // Editing, saving, closing or reopening a tab replaces its object while the GET is pending.
+  if (isDirtyTab(requested) || !tabs.includes(requested)) return tabs;
+  if (data.etag && data.etag === requested.etag) return tabs;
+  const refreshed = { ...data, path: requested.path, original: data.content };
+  return tabs.map((tab) => (tab === requested ? refreshed : tab));
+}
+
 /** Preserve identity when a controlled editor repeats its current model value. */
 export function updateTabContent(
   tabs: EditorTab[],

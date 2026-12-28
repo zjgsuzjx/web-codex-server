@@ -104,6 +104,7 @@ import {
   closeTabState,
   hasUnapprovedTabChanges,
   isDirtyTab,
+  refreshSavedTab,
   updateTabContent,
 } from '../features/files/lib/editor-tabs.ts';
 import { zipFolder } from '../features/files/lib/zip-folder.ts';
@@ -362,6 +363,7 @@ export default function Workspace({ restored, user, setUser, theme, setTheme }: 
     archiveInput = useRef<HTMLInputElement>(undefined!),
     sendPending = useRef(false);
   const projectUploadPending = useRef(false);
+  const uploadRefresh = useRef(0);
   const [uploadConflict, setUploadConflict] = useState<ProtocolRecord | null | undefined>(null);
   useEffect(() => () => abortUpload.current?.abort(), []);
   const [drafts] = useState(() => new Drafts());
@@ -1454,6 +1456,24 @@ export default function Workspace({ restored, user, setUser, theme, setTheme }: 
       archive,
     });
   }
+  async function refreshUploadedTabs(projectId: string) {
+    const request = ++uploadRefresh.current;
+    const current = () => projectRef.current?.id === projectId && request === uploadRefresh.current;
+    let failed = false;
+    for (const tab of tabRefs.current) {
+      if (!current()) return;
+      if (isDirtyTab(tab) || !tabRefs.current.includes(tab)) continue;
+      try {
+        const data = await api<EditorTab>(
+          `/projects/${projectId}/file?path=${encodeURIComponent(tab.path)}`,
+        );
+        if (current()) setTabs((prev) => refreshSavedTab(prev, tab, data));
+      } catch {
+        failed = true;
+      }
+    }
+    if (failed && current()) notify('部分已打开的文件刷新失败，请重新打开查看', true);
+  }
   async function uploadProject(input: UploadSelection) {
     if (!project || progress || sendPending.current || projectUploadPending.current) return;
     projectUploadPending.current = true;
@@ -1514,6 +1534,7 @@ export default function Workspace({ restored, user, setUser, theme, setTheme }: 
       if (unchanged) summary.push(`${unchanged} 个文件内容相同，已保留原文件`);
       if (skipped) summary.push(`已跳过 ${skipped} 项`);
       notify(summary.join('，'));
+      if (overwritten) void refreshUploadedTabs(targetProject.id);
     } catch (caughtError) {
       const e = caughtError as AppError;
       notify(e.message, !controller.signal.aborted && e.message !== '已取消上传');
