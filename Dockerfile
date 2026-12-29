@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --no-audit --no-fund && npm cache clean --force
-COPY index.html vite.config.ts ./
+COPY index.html diagnostics.html vite.config.ts ./
 COPY tsconfig.json ./
 COPY src ./src
 COPY public ./public

@@ -62,6 +62,8 @@ import {
 import { createResources } from './resources/resources.ts';
 import { createCleanup, measure } from './resources/storage.ts';
 import type { AppOptions, ClientSocket, ServerConfig } from './types.ts';
+import { httpConnections } from './http-connections.ts';
+import { connectionDiagnostics } from './connection-diagnostics.ts';
 import { workspaceRoutes } from './workspace/routes.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -157,7 +159,7 @@ export async function createApp(options: AppOptions = {}) {
   const userDir = (u: StoredUser) => path.join(config.dataDir, 'users', u.username);
   const root = (u: StoredUser, p: ProtocolRecord) => path.join(userDir(u), 'projects', p.id);
   const uploadsDir = (u: StoredUser) => path.join(config.dataDir, 'uploads', u.id);
-  const send = (ws: WebSocket, value: ProtocolRecord) => {
+  const send = (ws: ClientSocket, value: ProtocolRecord) => {
     if (ws.readyState === WebSocket.OPEN) {
       if (ws.bufferedAmount > 8 * MB) ws.close(1013, '客户端处理过慢，请重连');
       else ws.send(JSON.stringify(value));
@@ -2253,31 +2255,35 @@ export async function createApp(options: AppOptions = {}) {
     }
     return codex.call(u, method, params);
   }
+  const diagnostics = connectionDiagnostics(app, (uid) => clients.get(uid)?.size || 0);
   server.on('upgrade', (req, socket, head) => {
     let u, url;
     try {
       url = new URL(req.url!, config.publicUrl);
       u = store.auth(req);
     } catch {}
-    if (
-      url?.pathname !== '/ws' ||
-      !u ||
-      req.headers.origin !== new URL(config.publicUrl).origin ||
-      url.searchParams.get('csrf') !== u.csrf
-    ) {
+    const originOk = req.headers.origin === new URL(config.publicUrl).origin;
+    const csrfOk = !!u && url?.searchParams.get('csrf') === u.csrf;
+    const observe =
+      url?.pathname === '/ws'
+        ? diagnostics.upgrade(url.searchParams.get('diagnostic'), u?.session_hash, originOk, csrfOk)
+        : undefined;
+    if (url?.pathname !== '/ws' || !u || !originOk || !csrfOk) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       return;
     }
     wss.handleUpgrade(req, socket, head, (client) => {
-      const ws = client as ClientSocket;
+      const ws = client as WebSocket & ClientSocket;
       ws.user = u!;
       ws.device = skinDevice(req.headers['user-agent']);
       ws.sessionHash = u!.session_hash!;
+      observe?.(ws);
       wss.emit('connection', ws, req);
     });
   });
-  wss.on('connection', (client, req) => {
-    const ws = client as ClientSocket;
+  wss.on('connection', (client) => attach(client as WebSocket & ClientSocket));
+  const closeHttp = httpConnections(app, attach, MB + 4096);
+  function attach(ws: ClientSocket) {
     const u = ws.user;
     let chain = Promise.resolve(),
       queued = 0;
@@ -2389,10 +2395,11 @@ export async function createApp(options: AppOptions = {}) {
       ws.terminal?.close();
     });
     ws.on('error', () => {});
-  });
+  }
   const maintenance = setInterval(async () => {
+    diagnostics.prune();
     skins.prune();
-    for (const ws of wss.clients as Set<ClientSocket>) {
+    for (const ws of wss.clients as Set<WebSocket & ClientSocket>) {
       if (!ws.alive) {
         ws.terminate();
         continue;
@@ -2446,6 +2453,9 @@ export async function createApp(options: AppOptions = {}) {
     }),
   );
   app.use(express.static(path.resolve(here, '../dist'), { index: false, maxAge: 0 }));
+  app.get('/diagnostics', (_req, res) =>
+    res.sendFile(path.resolve(here, '../dist/diagnostics.html')),
+  );
   app.get('/{*path}', (req, res) => res.sendFile(path.resolve(here, '../dist/index.html')));
   app.use((e: any, req: any, res: any, next: any) => {
     if (res.headersSent) return res.destroy();
@@ -2470,6 +2480,7 @@ export async function createApp(options: AppOptions = {}) {
     config,
     close: async () => {
       clearInterval(maintenance);
+      closeHttp();
       for (const ws of wss.clients) ws.terminate();
       await turnChanges.close();
       await codex.shutdown();

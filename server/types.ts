@@ -27,7 +27,9 @@ export interface ServerConfig {
 
 export type AppOptions = Partial<ServerConfig>;
 
-export interface ClientSocket extends WebSocket {
+export interface ClientSocket extends Pick<WebSocket, 'readyState' | 'bufferedAmount' | 'close'> {
+  send(data: string): void;
+  on: import('node:events').EventEmitter['on'];
   user: StoredUser;
   device: 'desktop' | 'mobile';
   sessionHash: string;

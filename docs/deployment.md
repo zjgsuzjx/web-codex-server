@@ -122,7 +122,15 @@ sudo systemctl reload nginx
 curl -fsS https://codex.example.com/api/health
 ```
 
-The browser connects through HTTPS/WSS on your site's port. It does not connect to SSH. Upload data travels over WebSocket; make sure the proxy and any CDN support binary WebSockets and long-lived connections. A reverse proxy running in another container needs a reachable upstream; its own `127.0.0.1` is not the host's loopback.
+The browser tries WSS first. If the upgrade fails or takes over 8 seconds, it tries a streaming HTTPS POST (SSE). If the first event takes over 8 seconds or the stream fails, it uses HTTPS long polling. A healthy fallback stays active until disconnect or reload. A fresh connection cycle starts with WSS. In-flight commands are never automatically replayed.
+
+Forward `/api/live/` to the same application instance as `/ws`. Allow binary POST bodies up to 1 MiB plus 4096 bytes, disable response buffering and caching, and allow 18-second polls and long-lived event streams. The sample proxy configuration already covers these routes. A reverse proxy in another container needs a reachable upstream because its own `127.0.0.1` is local to that container.
+
+#### Troubleshooting connections
+
+Open `/diagnostics.html` in the affected browser. The standalone page also has a production alias at `/diagnostics`. Sign in to the workspace in the same browser first for the full check. It tests the homepage and entry script, health, session, authenticated POST, WebSocket, SSE and long polling on this origin. Each transport opens a real workspace connection and sends three pings. The extended check waits 65 seconds before the final ping on each transport.
+
+Copy or download the JSON while the issue is occurring. It contains site and build information, timings, status codes and available CDN request IDs. It excludes credentials and workspace payloads. The diagnostic trace is scoped to the session, held in process memory for up to ten minutes of access and consumed on retrieval. An absent upgrade record alone cannot identify the device that interrupted the connection. Correlate timestamps and request IDs with trusted gateway logs if needed. Avoid sharing raw request URLs, headers or HAR files containing credentials.
 
 ### 5. Register the owner and invite members
 
