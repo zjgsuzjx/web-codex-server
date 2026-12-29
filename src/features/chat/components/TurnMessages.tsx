@@ -291,7 +291,11 @@ export const TurnMessages = memo(function TurnMessages({
       notify={notify}
       onAttachment={onAttachment}
       threadId={threadId}
-      userMessage={{ turn, latestTurnId, editDisabled, onEdit, onEditStart }}
+      userMessage={
+        item.type === 'userMessage'
+          ? { turn, latestTurnId, editDisabled, onEdit, onEditStart }
+          : undefined
+      }
     />
   );
   if (!done)

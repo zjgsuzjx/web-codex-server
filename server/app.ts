@@ -139,7 +139,6 @@ export async function createApp(options: AppOptions = {}) {
     turnChanges: {
       warm: ReturnType<typeof createTurnChanges>['warm'];
       forget: ReturnType<typeof createTurnChanges>['forget'];
-      cachedHash: ReturnType<typeof createTurnChanges>['cachedHash'];
       observe: any;
       summary: any;
       busy: any;
@@ -1932,7 +1931,6 @@ export async function createApp(options: AppOptions = {}) {
               },
             });
             const result = await publishZip(root(u, item!.project), staging, entries, {
-              cachedHash: turnChanges.cachedHash,
               policy: params.conflictPolicy || 'ask',
               beforePublish: async (plan: ProtocolRecord) => {
                 if (
@@ -1998,7 +1996,7 @@ export async function createApp(options: AppOptions = {}) {
             root(u, item!.project),
             staging,
             [{ path: item!.path, size: item!.size, source: item!.temp, sha256: checksum }],
-            { policy: params.conflictPolicy || 'ask', cachedHash: turnChanges.cachedHash },
+            { policy: params.conflictPolicy || 'ask' },
           );
           store.audit(u.id, 'upload/finish');
           return { ok: true, path: item!.path, ...result, sha256: checksum };

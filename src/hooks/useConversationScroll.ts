@@ -6,17 +6,29 @@ export default function useConversationScroll(
   scrollRef: RefObject<HTMLDivElement>,
   contentRef: RefObject<HTMLDivElement>,
   autoScroll: RefObject<boolean>,
+  restoreTop: RefObject<number | null | undefined>,
   dependencies: DependencyList | undefined,
 ) {
   const anchor = useRef<ProtocolRecord | null>(null!),
     position = useRef<ProtocolRecord | null>(null!),
     observed = useRef<ProtocolRecord | null>(null!),
     restoreRef = useRef<ProtocolCallback>(undefined!);
+  // The message container animates in with translateY. Measure relative to
+  // that container so the transform cancels out during a background sync.
+  function viewportTop(scroller: HTMLDivElement) {
+    return contentRef.current
+      ? contentRef.current.getBoundingClientRect().top + scroller.scrollTop
+      : scroller.getBoundingClientRect().top;
+  }
   function remember() {
     const scroller = scrollRef.current;
     if (!scroller) return;
     position.current = { top: scroller.scrollTop, height: scroller.scrollHeight };
-    const top = scroller.getBoundingClientRect().top;
+    if (autoScroll.current) {
+      anchor.current = null;
+      return;
+    }
+    const top = viewportTop(scroller);
     const node = [...scroller.querySelectorAll<FocusableElement>('[data-turn-id]')].find(
       (node) => node.getBoundingClientRect().bottom > top,
     );
@@ -25,6 +37,13 @@ export default function useConversationScroll(
   function restore() {
     const scroller = scrollRef.current;
     if (!scroller) return;
+    if (restoreTop.current !== undefined) {
+      autoScroll.current = restoreTop.current === null;
+      scroller.scrollTop = restoreTop.current ?? scroller.scrollHeight;
+      restoreTop.current = undefined;
+      remember();
+      return;
+    }
     const previous = position.current;
     // Native scrolling can precede React's scroll handler. Do not undo it when
     // a background page or a resize is committed in the same animation frame.
@@ -40,7 +59,7 @@ export default function useConversationScroll(
     else if (anchor.current?.node.isConnected && scroller.contains(anchor.current.node)) {
       scroller.scrollTop +=
         anchor.current.node.getBoundingClientRect().top -
-        scroller.getBoundingClientRect().top -
+        viewportTop(scroller) -
         anchor.current.offset;
     }
     remember();

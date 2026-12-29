@@ -1,3 +1,11 @@
+import { memo, useMemo, useSyncExternalStore } from 'react';
+import useStableCallback from '../hooks/useStableCallback.ts';
+import {
+  ConversationCache,
+  Drafts,
+  olderPrefix,
+  type ConversationSnapshot,
+} from '../features/chat/lib/workspace-memory.ts';
 import PromptInput from '../features/chat/components/PromptInput.tsx';
 import ShareDialog from '../features/chat/components/ShareDialog.tsx';
 import { useChangeVisibility, visibleChanges } from '../features/files/lib/change-visibility.ts';
@@ -96,6 +104,7 @@ import {
   closeTabState,
   hasUnapprovedTabChanges,
   isDirtyTab,
+  refreshSavedTab,
   updateTabContent,
 } from '../features/files/lib/editor-tabs.ts';
 import { zipFolder } from '../features/files/lib/zip-folder.ts';
@@ -112,6 +121,7 @@ import useConversationScroll from '../hooks/useConversationScroll.ts';
 import { LiveSocket } from '../lib/socket.ts';
 import type { FocusableElement } from '../types/dom.ts';
 export interface WorkspaceProps {
+  restored: boolean;
   user: SessionUser;
   setUser: React.Dispatch<React.SetStateAction<SessionUser | null | undefined>>;
   theme: Theme;
@@ -141,7 +151,70 @@ const bytes = (n: number) =>
     : n < 1048576
       ? `${(n / 1024).toFixed(1)} KB`
       : `${(n / 1048576).toFixed(1)} MB`;
-export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceProps) {
+type DraftProps = { drafts: Drafts; draftKey: string };
+function DraftInput({
+  drafts,
+  draftKey,
+  ...props
+}: DraftProps & Omit<React.ComponentProps<typeof PromptInput>, 'value' | 'onValue'>) {
+  const input = useSyncExternalStore(drafts.subscribe, () => drafts.get(draftKey));
+  return (
+    <PromptInput
+      {...props}
+      value={input}
+      onValue={(text) => drafts.set(draftKey, text)}
+      rows={Math.min(5, Math.max(2, input.split('\n').length))}
+    />
+  );
+}
+function SendButton({
+  drafts,
+  draftKey,
+  hasAttachments,
+  sending,
+  disabled,
+}: DraftProps & { hasAttachments: boolean; sending: boolean; disabled: boolean }) {
+  const empty = useSyncExternalStore(drafts.subscribe, () => !drafts.get(draftKey).trim());
+  return (
+    <button
+      className="send-button"
+      aria-label="发送"
+      disabled={disabled || sending || (empty && !hasAttachments)}
+    >
+      {sending ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={19} />}
+    </button>
+  );
+}
+
+const ConversationTurn = memo(function ConversationTurn({
+  turn,
+  ignored,
+  share,
+  waitingForInput,
+  ...props
+}: React.ComponentProps<typeof TurnMessages> & {
+  ignored: string[];
+  share: (turnId: string) => void;
+  waitingForInput: boolean;
+}) {
+  const filtered = useMemo(
+    () => (turn.changes ? { ...turn, changes: visibleChanges(turn.changes, ignored) } : turn),
+    [turn, ignored],
+  );
+  const onShare = useCallback(() => share(turn.id), [share, turn.id]);
+  return (
+    <>
+      <TurnMessages
+        {...props}
+        turn={filtered}
+        onShare={props.threadId && turn.id ? onShare : undefined}
+      />
+      <ThinkingStatus turn={filtered} waitingForInput={waitingForInput} />
+    </>
+  );
+});
+
+export default function Workspace({ restored, user, setUser, theme, setTheme }: WorkspaceProps) {
   const appearance = useAppearance();
   const updateSkins = useCallback(
     (skins: any) => setUser((current) => (current ? { ...current, skins } : current)),
@@ -243,7 +316,6 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
   const modelPending = useRef(false);
   const [modal, setModal] = useState<string | null>(null),
     [toast, setToast] = useState<{ message: string; error: boolean; key: number } | null>(null),
-    [input, setInput] = useState(''),
     [search, setSearch] = useState(''),
     [progress, setProgress] = useState<ProtocolRecord | null | undefined>(null),
     [requests, setRequests] = useState<ServerRequest[]>([]),
@@ -291,10 +363,16 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     archiveInput = useRef<HTMLInputElement>(undefined!),
     sendPending = useRef(false);
   const projectUploadPending = useRef(false);
+  const uploadRefresh = useRef(0);
   const [uploadConflict, setUploadConflict] = useState<ProtocolRecord | null | undefined>(null);
   useEffect(() => () => abortUpload.current?.abort(), []);
+  const [drafts] = useState(() => new Drafts());
+  const [historyCache] = useState(() => new ConversationCache());
+  const [preview, setPreview] = useState<ConversationSnapshot | null>(null);
+  const restoreTop = useRef<number | null | undefined>(undefined);
   const draftKey = thread?.id || `new:${project?.id || ''}`,
     attachments = draftAttachments[draftKey] || [];
+  const setInput = useCallback((text: string) => drafts.set(draftKey, text), [drafts, draftKey]);
   const notify = useCallback(
     (message: any, error = false) => setToast({ message, error, key: Date.now() }),
     [],
@@ -486,6 +564,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
   }
   async function syncThread(t: Thread | null | undefined = threadRef.current, initial = false) {
     if (!t) return;
+    const cached = initial ? (historyCache.get(t.id) ?? null) : null;
     const request = ++threadRequest.current;
     setThreadLoading(true);
     historyAbort.current?.abort();
@@ -541,7 +620,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
       if (!current()) return;
       const recent = r.thread.turns || [];
       if (r.editDraft && !sendPending.current) {
-        setInput((prev) => prev || r.editDraft.text);
+        drafts.set(t.id, drafts.get(t.id) || r.editDraft.text);
         setDraftAttachments((prev) =>
           prev[t.id]?.length
             ? prev
@@ -561,8 +640,19 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
           recent.map((turn: any) => ({ threadId: t.id, turn })),
         ),
       );
-      setTurns((prev) => mergeHistoryPage(prev, recent, initial));
-      if (initial) setVisibleFrom(recent[0]?.id || null);
+      const prefix = r.nextCursor ? olderPrefix(cached, recent) : [];
+      setTurns((prev) => {
+        const latest = mergeHistoryPage(prev, recent, initial);
+        return prefix.length ? mergeHistoryPage(latest, prefix, true) : latest;
+      });
+      if (initial) {
+        const from = cached?.visibleFrom;
+        setVisibleFrom(
+          from && [...prefix, ...recent].some((turn) => turn.id === from)
+            ? from
+            : recent[0]?.id || null,
+        );
+      }
       setThread((prev) => ({
         ...prev!,
         title: r.thread.title || prev!.title,
@@ -581,12 +671,17 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
             : null)
         );
       });
-      offerOlder(r.nextCursor);
+      // The fresh cursor points into the retained prefix. If it already
+      // reaches the beginning, there is no earlier page to offer.
+      offerOlder(prefix.length && !cached?.more ? undefined : r.nextCursor);
     } catch (caughtError) {
       const e = caughtError as AppError;
       if (current()) throw e;
     } finally {
-      if (request === threadRequest.current) setThreadLoading(false);
+      if (request === threadRequest.current) {
+        setPreview(null);
+        setThreadLoading(false);
+      }
     }
   }
   function event(msg: {
@@ -632,6 +727,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
           : Date.now() + Math.max(0, r.expiresAt - (msg.serverTime || Date.now())),
     });
     if (msg.type === 'ready') {
+      historyCache.clear();
       setRequests((msg.pending || []).map(timedRequest));
       setActivity((prev) => {
         const snapshot = { ...prev },
@@ -726,8 +822,13 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
         );
     }
     const tid = p.threadId || p.thread?.id;
-    if (tid !== threadRef.current?.id) return;
+    if (tid !== threadRef.current?.id) {
+      if (tid && e.method === 'thread/history/reverted') historyCache.delete(tid);
+      return;
+    }
     if (e.method === 'thread/history/reverted') {
+      historyCache.delete(tid);
+      setPreview(null);
       setRequests((prev) => prev.filter((request) => request.params.threadId !== tid));
       historyAbort.current?.abort();
       ++threadRequest.current;
@@ -780,6 +881,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     refreshLists()
       .then((r) => {
         if (r.projects.length) setProject(r.projects[0]);
+        if (restored) enterWorkspace();
       })
       .catch((e) => {
         setWelcomeError(e.message);
@@ -900,16 +1002,17 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     return () => document.removeEventListener('keydown', keydown, true);
   }, [showQuickOpen, welcomeVisible]);
   const changeVisibility = useChangeVisibility(project?.id);
+  const displayed = preview?.turns ?? turns;
   const visibleStart = visibleFrom
     ? Math.max(
         0,
-        turns.findIndex((turn) => turn.id === visibleFrom),
+        displayed.findIndex((turn) => turn.id === visibleFrom),
       )
-    : Math.max(0, turns.length - recentTurnLimit);
+    : Math.max(0, displayed.length - recentTurnLimit);
   useEffect(() => {
     if (!visibleFrom && turns.length) setVisibleFrom(turns[0].id);
   }, [visibleFrom, turns]);
-  const rememberScroll = useConversationScroll(scrollRef, messagesRef, autoScroll, [
+  const rememberScroll = useConversationScroll(scrollRef, messagesRef, autoScroll, restoreTop, [
     thread?.id,
     turns,
     visibleFrom,
@@ -918,7 +1021,17 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     threadLoading,
     historyStatus,
   ]);
+  const saveConversation = useStableCallback(() => {
+    if (thread && !preview && turns.length)
+      historyCache.remember(thread.id, {
+        turns,
+        visibleFrom,
+        more: !!historyStatus.more || !!historyStatus.loading || !!historyStatus.error,
+        top: autoScroll.current ? null : (scrollRef.current?.scrollTop ?? null),
+      });
+  });
   function showOlder() {
+    if (preview) return;
     if (!visibleStart && !historyStatus.more) return;
     autoScroll.current = false;
     rememberScroll();
@@ -974,7 +1087,10 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
   function hasDirtyTabs() {
     return tabs.some((t) => t.content !== t.original);
   }
-  function resetConversation() {
+  function resetConversation(remember = true) {
+    if (remember) saveConversation();
+    setPreview(null);
+    restoreTop.current = null;
     historyAbort.current?.abort();
     historyRetry.current = null;
     setHistoryStatus({});
@@ -1016,10 +1132,10 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     switchProject(p);
     if (mobile) closeSidebar();
   }
-  function switchProject(p: Project | null) {
+  function switchProject(p: Project | null, remember = true) {
     projectRef.current = p;
     setProject(p);
-    resetConversation();
+    resetConversation(remember);
     ++fileRequest.current;
     setFileBusy(false);
     setTabs([]);
@@ -1035,6 +1151,10 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
     setProjects(remaining);
     setThreads((prev) => prev.filter((t) => t.project_id !== id));
     const keys = new Set([...threadIds, 'new:' + id]);
+    for (const key of keys) {
+      historyCache.delete(key);
+      drafts.set(key, '');
+    }
     setDraftAttachments((prev) =>
       Object.fromEntries(Object.entries(prev).filter(([key]) => !keys.has(key))),
     );
@@ -1045,8 +1165,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
       prev.filter((request) => !request.params.threadId || !keys.has(request.params.threadId)),
     );
     if (projectRef.current?.id === id) {
-      switchProject(remaining[0] ?? null);
-      setInput('');
+      switchProject(remaining[0] ?? null, false);
       setSearch('');
       setAttachmentPreview(null);
       setEditor(false);
@@ -1115,14 +1234,19 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
       setSelectedFile(null);
       setFiles([]);
     }
-    setVisibleFrom(null);
+    saveConversation();
+    if (p.id !== project?.id) setContextFile(null);
+    const cached = historyCache.get(t.id) ?? null;
+    setPreview(cached);
+    restoreTop.current = cached?.top ?? null;
+    setVisibleFrom(cached?.visibleFrom ?? null);
     setReview(null);
     deltaBuffer.current.clear();
     setThread(t);
     threadRef.current = t;
     setTurns([]);
     setActiveTurn(null);
-    autoScroll.current = true;
+    autoScroll.current = cached?.top == null;
     if (mobile) closeSidebar();
     try {
       await syncThread(t, true);
@@ -1133,6 +1257,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
   }
   async function sendMessage(e?: { preventDefault: () => void }) {
     e?.preventDefault();
+    const input = drafts.get(draftKey);
     if (
       (!input.trim() && !attachments.length) ||
       sendPending.current ||
@@ -1160,11 +1285,15 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
           method: 'POST',
           body: { projectId: project.id, title: input.trim().slice(0, 50) },
         });
-        setThread(t);
-        threadRef.current = t;
+        drafts.set(t.id, drafts.get(key));
+        drafts.set(key, '');
+        if (!threadRef.current && projectRef.current?.id === project.id) {
+          setThread(t);
+          threadRef.current = t;
+        }
         setThreads((prev) => [t!, ...prev]);
       }
-      autoScroll.current = true;
+      if (threadRef.current?.id === t.id) autoScroll.current = true;
       setDraftAttachments((prev) => ({ ...prev, [key]: [], [t.id]: selected }));
       abortUpload.current = new AbortController();
       for (const item of selected) {
@@ -1186,6 +1315,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
         attachments: selected.map((x) => x.saved!.id),
       });
       setActivity((prev) => mergeActivity(prev, [{ threadId: t.id, turn: result.turn }]));
+      if (drafts.get(t.id) === input) drafts.set(t.id, '');
       setDraftAttachments((prev) => ({ ...prev, [t.id]: [] }));
       if (threadRef.current?.id === t.id) {
         setTurns((prev) => mergeTurns(prev, [result.turn]));
@@ -1194,7 +1324,6 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
             ? result.turn.id
             : null,
         );
-        setInput('');
         setContextFile(null);
       }
     } catch (caughtError) {
@@ -1249,7 +1378,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
       // as a composer draft even if a network/provider failure follows revert.
       const recovery = (error as AppError).editDraft;
       if (threadRef.current?.id === t.id && recovery) {
-        setInput((prev) => prev || recovery.text);
+        drafts.set(t.id, drafts.get(t.id) || recovery.text);
         setDraftAttachments((prev) => ({
           ...prev,
           [t.id]: [
@@ -1327,6 +1456,24 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
       archive,
     });
   }
+  async function refreshUploadedTabs(projectId: string) {
+    const request = ++uploadRefresh.current;
+    const current = () => projectRef.current?.id === projectId && request === uploadRefresh.current;
+    let failed = false;
+    for (const tab of tabRefs.current) {
+      if (!current()) return;
+      if (isDirtyTab(tab) || !tabRefs.current.includes(tab)) continue;
+      try {
+        const data = await api<EditorTab>(
+          `/projects/${projectId}/file?path=${encodeURIComponent(tab.path)}`,
+        );
+        if (current()) setTabs((prev) => refreshSavedTab(prev, tab, data));
+      } catch {
+        failed = true;
+      }
+    }
+    if (failed && current()) notify('部分已打开的文件刷新失败，请重新打开查看', true);
+  }
   async function uploadProject(input: UploadSelection) {
     if (!project || progress || sendPending.current || projectUploadPending.current) return;
     projectUploadPending.current = true;
@@ -1387,6 +1534,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
       if (unchanged) summary.push(`${unchanged} 个文件内容相同，已保留原文件`);
       if (skipped) summary.push(`已跳过 ${skipped} 项`);
       notify(summary.join('，'));
+      if (overwritten) void refreshUploadedTabs(targetProject.id);
     } catch (caughtError) {
       const e = caughtError as AppError;
       notify(e.message, !controller.signal.aborted && e.message !== '已取消上传');
@@ -1689,7 +1837,9 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
           confirmLabel: '归档对话',
           onConfirm: async () => {
             await api(`/threads/${t.id}/archive`, { method: 'POST' });
-            if (threadRef.current?.id === t.id) resetConversation();
+            historyCache.delete(t.id);
+            drafts.set(t.id, '');
+            if (threadRef.current?.id === t.id) resetConversation(false);
             setThreads((prev) => prev.filter((item) => item.id !== t.id));
             notify('对话已归档');
           },
@@ -1719,17 +1869,102 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
       }
     }
   }
+  const editTurn = useStableCallback(editMessage);
+  const pauseScroll = useCallback(() => {
+    autoScroll.current = false;
+  }, []);
+  const shareTurn = useStableCallback((turnId: string) => {
+    if (thread) setSharing({ thread, turnId });
+  });
+  const selectThread = useStableCallback(chooseThread);
+  const runThreadAction = useStableCallback(threadAction);
   const tab = tabs.find((x) => x.path === selectedFile),
     activeFileLocation = editor && fileLocation?.projectId === project?.id ? fileLocation : null,
-    visibleThreads = threads
-      .filter(
-        (t) =>
-          (!project || t.project_id === project.id) &&
-          t.title.toLowerCase().includes(search.toLowerCase()),
-      )
-      .sort(
-        (a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (b.created ?? 0) - (a.created ?? 0),
-      );
+    visibleThreads = useMemo(
+      () =>
+        threads
+          .filter(
+            (t) =>
+              (!project || t.project_id === project.id) &&
+              t.title.toLowerCase().includes(search.toLowerCase()),
+          )
+          .sort(
+            (a, b) =>
+              Number(!!b.pinned) - Number(!!a.pinned) || (b.created ?? 0) - (a.created ?? 0),
+          ),
+      [threads, project?.id, search],
+    );
+  const threadRows = useMemo(
+    () =>
+      visibleThreads.map((t) => (
+        <RowMenu
+          key={t.id}
+          label="对话操作"
+          heading={t.title}
+          items={[
+            {
+              label: t.pinned ? '取消置顶' : '置顶对话',
+              icon: t.pinned ? PinOff : Pin,
+              active: t.pinned,
+              action: () => runThreadAction('pinned', t),
+            },
+            {
+              label: t.favorite ? '取消收藏' : '收藏',
+              icon: Star,
+              active: t.favorite,
+              action: () => runThreadAction('favorite', t),
+            },
+            { label: '分享对话', icon: Share2, action: () => setSharing({ thread: t }) },
+            { label: '重命名', icon: Pencil, action: () => runThreadAction('rename', t) },
+            { separator: true },
+            { label: '归档', icon: Archive, action: () => runThreadAction('archive', t) },
+          ]}
+          className={`thread-row ${t.id === thread?.id ? 'selected' : ''}`}
+        >
+          <Tooltip
+            content={
+              <dl className="thread-times">
+                <dt>第一次对话</dt>
+                <dd>{conversationTime(t.firstTurnAt)}</dd>
+                <dt>最后一次对话</dt>
+                <dd>{conversationTime(t.lastTurnAt)}</dd>
+              </dl>
+            }
+          >
+            <button onClick={() => selectThread(t)}>
+              {t.pinned ? (
+                <Pin className="thread-pin" size={14} role="img" aria-label="已置顶" />
+              ) : (
+                <MessageSquare size={14} aria-hidden="true" />
+              )}
+              <span className="thread-title">
+                <span>{t.title}</span>
+              </span>
+              {t.favorite && (
+                <Star size={13} className="thread-favorite" role="img" aria-label="已收藏" />
+              )}
+            </button>
+          </Tooltip>
+          {requests.some((r) => isUserInput(r) && r.params?.threadId === t.id) ? (
+            <span className="thread-question" aria-label="等待你的回答" title="等待你的回答">
+              <MessageSquare size={14} />
+            </span>
+          ) : (
+            isRunning(activity[t.id]) && (
+              <span
+                className="thread-activity"
+                role="status"
+                aria-label="Codex 正在思考"
+                title="Codex 正在思考"
+              >
+                <LoaderCircle size={14} className="spin" aria-hidden="true" />
+              </span>
+            )
+          )}
+        </RowMenu>
+      )),
+    [visibleThreads, thread?.id, requests, activity, runThreadAction, selectThread],
+  );
   return (
     <>
       <div
@@ -1828,83 +2063,10 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
               <span>{visibleThreads.length}</span>
             </div>
             <nav className="conversation-list" aria-label="对话列表">
-              {visibleThreads.map((t) => (
-                <RowMenu
-                  key={t.id}
-                  label="对话操作"
-                  heading={t.title}
-                  items={[
-                    {
-                      label: t.pinned ? '取消置顶' : '置顶对话',
-                      icon: t.pinned ? PinOff : Pin,
-                      active: t.pinned,
-                      action: () => threadAction('pinned', t),
-                    },
-                    {
-                      label: t.favorite ? '取消收藏' : '收藏',
-                      icon: Star,
-                      active: t.favorite,
-                      action: () => threadAction('favorite', t),
-                    },
-                    { label: '分享对话', icon: Share2, action: () => setSharing({ thread: t }) },
-                    { label: '重命名', icon: Pencil, action: () => threadAction('rename', t) },
-                    { separator: true },
-                    { label: '归档', icon: Archive, action: () => threadAction('archive', t) },
-                  ]}
-                  className={`thread-row ${t.id === thread?.id ? 'selected' : ''}`}
-                >
-                  <Tooltip
-                    content={
-                      <dl className="thread-times">
-                        <dt>第一次对话</dt>
-                        <dd>{conversationTime(t.firstTurnAt)}</dd>
-                        <dt>最后一次对话</dt>
-                        <dd>{conversationTime(t.lastTurnAt)}</dd>
-                      </dl>
-                    }
-                  >
-                    <button onClick={() => chooseThread(t)}>
-                      {t.pinned ? (
-                        <Pin className="thread-pin" size={14} role="img" aria-label="已置顶" />
-                      ) : (
-                        <MessageSquare size={14} aria-hidden="true" />
-                      )}
-                      <span className="thread-title">
-                        <span>{t.title}</span>
-                      </span>
-                      {t.favorite && (
-                        <Star
-                          size={13}
-                          className="thread-favorite"
-                          role="img"
-                          aria-label="已收藏"
-                        />
-                      )}
-                    </button>
-                  </Tooltip>
-                  {requests.some((r) => isUserInput(r) && r.params?.threadId === t.id) ? (
-                    <span
-                      className="thread-question"
-                      aria-label="等待你的回答"
-                      title="等待你的回答"
-                    >
-                      <MessageSquare size={14} />
-                    </span>
-                  ) : (
-                    isRunning(activity[t.id]) && (
-                      <span
-                        className="thread-activity"
-                        role="status"
-                        aria-label="Codex 正在思考"
-                        title="Codex 正在思考"
-                      >
-                        <LoaderCircle size={14} className="spin" aria-hidden="true" />
-                      </span>
-                    )
-                  )}
-                </RowMenu>
-              ))}
-              {listsLoading && <LoadingPlaceholder label="正在读取对话…" variant="list" rows={5} />}{' '}
+              {threadRows}
+              {listsLoading && (
+                <LoadingPlaceholder label="正在读取对话…" variant="list" rows={5} />
+              )}{' '}
               {!listsLoading && !visibleThreads.length && (
                 <p className="sidebar-empty">你的创作，会从这里开始。</p>
               )}
@@ -1992,11 +2154,11 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                     showOlder();
                 }}
               >
-                {threadLoading && !turns.length ? (
+                {threadLoading && !displayed.length ? (
                   <div className="messages conversation-loading">
                     <LoadingPlaceholder label="正在读取对话…" variant="conversation" rows={6} />
                   </div>
-                ) : !thread || !turns.length ? (
+                ) : !thread || !displayed.length ? (
                   <div className="welcome">
                     <div className="welcome-symbol">
                       <BrandMark size={64} className="brand-mark" />
@@ -2017,8 +2179,8 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                 ) : (
                   <div className="messages" ref={messagesRef} key={thread?.id}>
                     <div className="history-status">
-                      {(visibleStart > 0 || historyStatus.more) && (
-                        <button type="button" onClick={showOlder}>
+                      {(visibleStart > 0 || historyStatus.more || preview?.more) && (
+                        <button type="button" disabled={!!preview} onClick={showOlder}>
                           查看更早记录
                         </button>
                       )}
@@ -2037,24 +2199,18 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                         </span>
                       )}
                     </div>
-                    {turns.slice(visibleStart).map((turn) => (
+                    {displayed.slice(visibleStart).map((turn) => (
                       <div key={turn.id} className="turn" data-turn-id={turn.id}>
-                        <TurnMessages
-                          onShare={
-                            thread && turn.id
-                              ? () => setSharing({ thread, turnId: turn.id })
-                              : undefined
-                          }
+                        <ConversationTurn
+                          share={shareTurn}
+                          ignored={changeVisibility.paths}
                           threadId={thread?.id}
-                          turn={{
-                            ...turn,
-                            changes: visibleChanges(turn.changes, changeVisibility.paths),
-                          }}
+                          turn={turn}
                           onFile={messageFile}
                           notify={notify}
                           onAttachment={setAttachmentPreview}
                           onReview={openReview}
-                          latestTurnId={turns.at(-1)?.id}
+                          latestTurnId={displayed.at(-1)?.id}
                           editDisabled={
                             sending ||
                             !!activeTurn ||
@@ -2065,16 +2221,8 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                             commandBusy ||
                             status !== 'connected'
                           }
-                          onEdit={editMessage}
-                          onEditStart={() => {
-                            autoScroll.current = false;
-                          }}
-                        />
-                        <ThinkingStatus
-                          turn={{
-                            ...turn,
-                            changes: visibleChanges(turn.changes, changeVisibility.paths),
-                          }}
+                          onEdit={editTurn}
+                          onEditStart={pauseScroll}
                           waitingForInput={requests.some(
                             (r) =>
                               isUserInput(r) &&
@@ -2205,10 +2353,11 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                       </IconButton>
                     </div>
                   )}
-                  <PromptInput
+                  <DraftInput
+                    drafts={drafts}
+                    draftKey={draftKey}
                     socket={socket.current}
                     userId={user.id}
-                    onValue={setInput}
                     onManage={() => setModal('tools')}
                     onPaste={(e) => {
                       const files = [...e.clipboardData.items]
@@ -2219,7 +2368,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                         e.preventDefault();
                         addAttachments(files);
                         const text = e.clipboardData.getData('text/plain');
-                        if (text) setInput((prev) => prev + text);
+                        if (text) setInput(drafts.get(draftKey) + text);
                       }
                     }}
                     aria-label="发送消息"
@@ -2228,14 +2377,12 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                         ? '向 Codex 描述你的想法，或输入具体任务…'
                         : '先创建一个项目，再开始对话…'
                     }
-                    value={input}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         sendMessage();
                       }
                     }}
-                    rows={Math.min(5, Math.max(2, input.split('\n').length))}
                   />
                   <div className="composer-bottom">
                     <div className="composer-options">
@@ -2283,12 +2430,12 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                           <Square size={14} fill="currentColor" />
                         </button>
                       ) : (
-                        <button
-                          className="send-button"
-                          aria-label="发送"
+                        <SendButton
+                          drafts={drafts}
+                          draftKey={draftKey}
+                          hasAttachments={!!attachments.length}
+                          sending={sending}
                           disabled={
-                            (!input.trim() && !attachments.length) ||
-                            sending ||
                             !!progress ||
                             modelSaving ||
                             threadLoading ||
@@ -2296,13 +2443,7 @@ export default function Workspace({ user, setUser, theme, setTheme }: WorkspaceP
                             commandBusy ||
                             status !== 'connected'
                           }
-                        >
-                          {sending ? (
-                            <LoaderCircle className="spin" size={17} />
-                          ) : (
-                            <ArrowUp size={19} />
-                          )}
-                        </button>
+                        />
                       )}
                     </div>
                   </div>

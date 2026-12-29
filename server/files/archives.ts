@@ -360,11 +360,9 @@ export async function publishZip(
   {
     policy = 'ask',
     beforePublish,
-    cachedHash,
   }: {
     policy?: string;
     beforePublish?: (plan: ProtocolRecord) => Promise<void>;
-    cachedHash?: (root: string, name: string, stat: import('node:fs').Stats) => string | undefined;
   } = {},
 ) {
   const plan = await uploadPlan(root, entries, policy);
@@ -404,12 +402,8 @@ export async function publishZip(
               fail(409, '目标文件类型已变化，请重新上传');
             // Check before making a backup hard link, which itself changes ctime.
             if (entry.sha256 && stat.size === entry.size) {
-              const known = cachedHash?.(root, entry.path, stat);
-              const same =
-                known !== undefined
-                  ? known === entry.sha256
-                  : await matchesUpload(anchor.target, stat.size, entry.sha256);
-              if (same) {
+              // Same-size writes can share a snapshot version within one timestamp tick.
+              if (await matchesUpload(anchor.target, stat.size, entry.sha256)) {
                 const staged = await fs.lstat(source);
                 if (!staged.isFile() || staged.size !== entry.size)
                   fail(409, '上传文件已变化，请重新上传');

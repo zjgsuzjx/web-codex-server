@@ -1,6 +1,6 @@
 import { Download, ExternalLink, FileText, Globe2, Image, LoaderCircle } from 'lucide-react';
 import type * as React from 'react';
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { contentImage, mediaUrl, toolContent } from '../../../../shared/chat/chat-content.ts';
@@ -70,7 +70,7 @@ const nodeText = (node: {
     : Array.isArray(node)
       ? node.map(nodeText).join('')
       : nodeText(node?.props?.children || '');
-export function Markdown({
+export const Markdown = memo(function Markdown({
   text = '',
   threadId,
   onFile,
@@ -207,7 +207,7 @@ export function Markdown({
       {text || ''}
     </ReactMarkdown>
   );
-}
+});
 
 export function GeneratedImage({ item, onPreview }: GeneratedImageProps) {
   const source = item.imageUrl || '';

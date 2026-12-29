@@ -14,9 +14,11 @@ export default function App() {
   const [user, setUser] = useState<SessionUser | null | undefined>(undefined),
     [inviteRequired, setInvite] = useState(true),
     [theme, setTheme] = useState<Theme>((localStorage.getItem('theme-v2') || 'light') as Theme);
+  const [restored, setRestored] = useState(false);
   useEffect(() => {
     api('/session')
       .then((r) => {
+        setRestored(!!r.user);
         setUser(r.user);
         setInvite(r.inviteRequired);
       })
@@ -30,11 +32,14 @@ export default function App() {
   if (user === undefined) return <WorkspaceWelcome />;
   return user ? (
     <AppearanceProvider key={user.id} user={user} fallbackTheme={theme}>
-      <ThemedWorkspace user={user} setUser={setUser} setTheme={setTheme} />
+      <ThemedWorkspace user={user} restored={restored} setUser={setUser} setTheme={setTheme} />
     </AppearanceProvider>
   ) : (
     <Auth
-      onLogin={setUser}
+      onLogin={(account) => {
+        setRestored(false);
+        setUser(account);
+      }}
       inviteRequired={inviteRequired}
       request={api}
       theme={theme}
