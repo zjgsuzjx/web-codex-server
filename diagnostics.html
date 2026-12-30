@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="robots" content="noindex,nofollow,noarchive" />
+    <meta name="referrer" content="no-referrer" />
+    <title>连接诊断 · Starvalley</title>
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/diagnostics/style.css" />
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a href="/"><img src="/favicon.svg" width="26" height="26" alt="" />Starvalley</a
+        ><a href="/">返回工作区 ↗</a>
+      </nav>
+    </header>
+    <main>
+      <section class="intro">
+        <div>
+          <h1>连接诊断</h1>
+          <p>
+            报告默认只在当前页面显示。检测结束后，你可以选择保存到服务器。登录后会发送一次 1 MiB
+            全零测试数据，不读取本机文件。
+          </p>
+        </div>
+        <button id="start" disabled>开始检测</button>
+      </section>
+      <div id="boot">
+        正在加载诊断工具。如长时间没有响应，请检查浏览器是否允许本站运行 JavaScript，并尝试打开
+        <a href="/api/health">健康接口</a>。
+      </div>
+      <div id="tool" hidden>
+        <div class="controls">
+          <label><input type="checkbox" id="extended" /> 延长检测</label
+          ><span id="estimate">约 40 秒 · 保持页面在前台</span>
+        </div>
+        <section id="receipt" hidden aria-label="诊断码">
+          <div>
+            <strong>诊断码</strong> <code id="hash"></code>
+            <p id="save-state" role="status"></p>
+          </div>
+          <div class="actions">
+            <button id="save-report" type="button" hidden>保存报告到服务器</button>
+            <button id="copy-hash">复制诊断码</button>
+          </div>
+        </section>
+        <div class="grid">
+          <section class="panel">
+            <div class="top">
+              <h2>检测项目</h2>
+              <b id="count"></b>
+            </div>
+            <progress max="10" value="0" aria-label="检测进度"></progress>
+            <div id="checks"></div>
+          </section>
+          <aside>
+            <section class="panel summary">
+              <svg width="42" height="28" viewBox="0 0 42 28" aria-hidden="true">
+                <path
+                  d="M1 15h10L17 3l8 22 5-10h11"
+                  stroke="currentColor"
+                  stroke-width="2.4"
+                  stroke-linejoin="round"
+                  fill="none"
+                />
+              </svg>
+              <h2 id="title" aria-live="polite">等待检测</h2>
+              <div id="summary"></div>
+            </section>
+            <section class="panel export">
+              <h2>诊断报告</h2>
+              <p>点击“保存报告到服务器”后，维护人员才能按诊断码查询报告。报告最多保留 7 天。</p>
+              <p>
+                包含站点、浏览器类别、时间、版本、响应状态、节点请求编号和耗时，以及本浏览器近 30
+                分钟最后一次通信发送被拒绝（403）的类型。无文件名、文件内容、Cookie 或令牌。
+              </p>
+              <div class="buttons">
+                <button id="copy" disabled>复制报告</button
+                ><button id="download" disabled>下载 JSON</button>
+              </div>
+              <div id="notice" role="status"></div>
+              <details id="preview" hidden>
+                <summary>查看完整报告</summary>
+                <textarea readonly aria-label="诊断报告内容" spellcheck="false"></textarea>
+              </details>
+            </section>
+          </aside>
+        </div>
+        <p class="foot">
+          只访问本站。检测会依次临时占用一个连接名额。浏览器无法直接读取公司网络策略或代理日志。
+        </p>
+      </div>
+    </main>
+    <script type="module" src="/src/diagnostics/page.ts"></script>
+  </body>
+</html>

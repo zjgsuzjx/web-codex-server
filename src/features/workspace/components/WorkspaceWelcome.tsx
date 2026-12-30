@@ -84,18 +84,25 @@ export default function WorkspaceWelcome({
           <span />
         </div>
         <p className="entry-note">留一点空间，让想法自由生长。</p>
-        {(error || (slow && !ready)) && onContinue && (
+        {(error || (slow && !ready)) && (
           <div className="entry-recovery">
             <p>{error ? '可以重新连接，或先进入页面。' : '连接比平时稍久，正在继续尝试。'}</p>
             <div>
-              <button type="button" className="secondary" onClick={onRetry}>
-                <RefreshCw size={14} />
-                重新连接
-              </button>
-              <button type="button" className="text-button" onClick={onContinue}>
-                先进入页面
-                <ArrowRight size={14} />
-              </button>
+              {onRetry && (
+                <button type="button" className="secondary" onClick={onRetry}>
+                  <RefreshCw size={14} />
+                  重新连接
+                </button>
+              )}
+              <a className="text-button" href="/diagnostics.html" target="_blank" rel="noopener">
+                连接诊断
+              </a>
+              {onContinue && (
+                <button type="button" className="text-button" onClick={onContinue}>
+                  先进入页面
+                  <ArrowRight size={14} />
+                </button>
+              )}
             </div>
           </div>
         )}

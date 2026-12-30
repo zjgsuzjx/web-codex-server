@@ -305,6 +305,9 @@ export default function Auth({ onLogin, inviteRequired, request, theme, setTheme
         <div className="auth-assurance">
           <ShieldCheck size={15} aria-hidden="true" />
           <span>独立工作区 · 安全文件存储</span>
+          <a href="/diagnostics.html" target="_blank" rel="noopener">
+            连接诊断
+          </a>
         </div>
       </section>
       <footer className="auth-footer">Starvalley Workspace · Built for making things.</footer>

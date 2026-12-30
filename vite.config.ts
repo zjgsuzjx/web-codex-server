@@ -44,7 +44,7 @@ export default defineConfig({
   build: {
     chunkSizeWarningLimit: 2200,
     reportCompressedSize: false,
-    rollupOptions: { maxParallelFileOps: 32 },
+    rollupOptions: { input: ['index.html', 'diagnostics.html'], maxParallelFileOps: 32 },
   },
   worker: { plugins: () => [serialWorkerBuild()], rollupOptions: { maxParallelFileOps: 32 } },
 });

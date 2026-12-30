@@ -36,6 +36,8 @@ export function createStore(dataDir: string) {
     CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users(id), thread_id TEXT, payload TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS events_user ON events(user_id,seq);
     CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, action TEXT, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS diagnostic_reports(hash TEXT PRIMARY KEY, created INTEGER NOT NULL, report TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS diagnostic_reports_created ON diagnostic_reports(created);
     CREATE TABLE IF NOT EXISTS migrations(name TEXT PRIMARY KEY, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS invites(id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id), created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, used_by TEXT REFERENCES users(id), used_at INTEGER);
     CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), thread_id TEXT NOT NULL REFERENCES threads(id), turn_id TEXT, name TEXT NOT NULL, size INTEGER NOT NULL, mime TEXT NOT NULL, created INTEGER NOT NULL);`);
@@ -192,6 +194,7 @@ export function createStore(dataDir: string) {
     run('DELETE FROM sessions WHERE expires<?', Date.now());
     run('DELETE FROM events WHERE created<?', Date.now() - 7 * 86400000);
     run('DELETE FROM audit WHERE created<?', Date.now() - 90 * 86400000);
+    run('DELETE FROM diagnostic_reports WHERE created<=?', Date.now() - 7 * 86400000);
   };
   prune();
   return { db, get, all, run, user, auth, project, thread, audit, prune };

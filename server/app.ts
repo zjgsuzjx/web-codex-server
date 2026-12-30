@@ -62,6 +62,9 @@ import {
 import { createResources } from './resources/resources.ts';
 import { createCleanup, measure } from './resources/storage.ts';
 import type { AppOptions, ClientSocket, ServerConfig } from './types.ts';
+import { httpConnections } from './http-connections.ts';
+import { connectionDiagnostics } from './connection-diagnostics.ts';
+import { serializeReport } from './diagnostic-reports.ts';
 import { workspaceRoutes } from './workspace/routes.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -157,7 +160,7 @@ export async function createApp(options: AppOptions = {}) {
   const userDir = (u: StoredUser) => path.join(config.dataDir, 'users', u.username);
   const root = (u: StoredUser, p: ProtocolRecord) => path.join(userDir(u), 'projects', p.id);
   const uploadsDir = (u: StoredUser) => path.join(config.dataDir, 'uploads', u.id);
-  const send = (ws: WebSocket, value: ProtocolRecord) => {
+  const send = (ws: ClientSocket, value: ProtocolRecord) => {
     if (ws.readyState === WebSocket.OPEN) {
       if (ws.bufferedAmount > 8 * MB) ws.close(1013, '客户端处理过慢，请重连');
       else ws.send(JSON.stringify(value));
@@ -597,9 +600,45 @@ export async function createApp(options: AppOptions = {}) {
       'Content-Security-Policy':
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
     });
-    if (!allowedOrigin(req)) return res.status(403).json({ error: '请求来源无效' });
+    if (!allowedOrigin(req))
+      return res.set('X-Workspace-Denial', 'origin').status(403).json({ error: '请求来源无效' });
     next();
   });
+  // A failed login is itself a diagnostic result. Accept only write-only,
+  // same-origin submissions without relying on a working login session.
+  app.post(
+    '/api/diagnostics/reports',
+    (req, res, next) => {
+      if (
+        req.headers.origin !== new URL(config.publicUrl).origin ||
+        req.get('X-Diagnostic-Report') !== 'save-confirmed'
+      )
+        return res.sendStatus(403);
+      rate(req, 'diagnostic-report', 60);
+      next();
+    },
+    express.json({ limit: '48kb', inflate: false }),
+    (req, res) => {
+      const payload = serializeReport(req.body, new URL(config.publicUrl).origin);
+      if (!payload) return res.sendStatus(400);
+      const hash = req.body.hash;
+      const prior = store.get('SELECT report FROM diagnostic_reports WHERE hash=?', hash);
+      if (prior) {
+        if (prior.report !== payload) return res.sendStatus(409);
+        return res.json({ hash, saved: true });
+      }
+      store.run(
+        'INSERT INTO diagnostic_reports(hash,created,report) VALUES(?,?,?)',
+        hash,
+        Date.now(),
+        payload,
+      );
+      store.run(
+        'DELETE FROM diagnostic_reports WHERE rowid IN (SELECT rowid FROM diagnostic_reports ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 500)',
+      );
+      res.status(201).json({ hash, saved: true });
+    },
+  );
   app.use(express.json({ limit: '3mb' }));
   app.get('/api/health', (req, res) => {
     const busy =
@@ -746,7 +785,10 @@ export async function createApp(options: AppOptions = {}) {
     if (config.changingUsers.has(req.user.id))
       return res.status(409).json({ error: '账号权限正在更新，请重新登录' });
     if (!['GET', 'HEAD'].includes(req.method) && req.headers['x-csrf-token'] !== req.user.csrf)
-      return res.status(403).json({ error: '安全令牌失效，请刷新页面' });
+      return res
+        .set('X-Workspace-Denial', 'csrf')
+        .status(403)
+        .json({ error: '安全令牌失效，请刷新页面' });
     next();
   });
   const notifications = workspaceRoutes(app, store, (uid) => {
@@ -1672,6 +1714,15 @@ export async function createApp(options: AppOptions = {}) {
 
   async function uploadBegin(ws: ClientSocket, u: StoredUser, params: ProtocolRecord) {
     if (ws.activeUpload) fail(409, '请先完成当前文件');
+    if (params.scope === 'diagnostic') {
+      if (params.size !== MB) fail(400, '诊断数据长度无效');
+      const diagnostic = diagnostics.beginUpload(params.diagnosticId, ws.sessionHash);
+      if (!diagnostic) fail(403, '诊断已失效或已执行');
+      // Connection-local only. Never register a resumable upload or touch user files.
+      const id = randomUUID();
+      ws.activeUpload = { id, size: MB, offset: 0, hash: createHash('sha256'), diagnostic };
+      return { uploadId: id, offset: 0, chunkSize: MB };
+    }
     if (params.scope === 'avatar') {
       if (!Number.isSafeInteger(params.size) || params.size <= 0 || params.size > AVATAR_MAX_BYTES)
         fail(413, '裁剪后的头像大小上限为 256 KB');
@@ -1859,6 +1910,8 @@ export async function createApp(options: AppOptions = {}) {
       };
     }
     if (method === 'upload/cancel') {
+      if (ws?.activeUpload?.diagnostic && ws.activeUpload.id === params.uploadId)
+        ws.activeUpload = null;
       const item = uploads.get(params.uploadId);
       if (item?.uid === u.id) await removeUpload(item);
       return { ok: true };
@@ -1868,6 +1921,17 @@ export async function createApp(options: AppOptions = {}) {
         const item = ws!.activeUpload;
         if (!item || item.id !== params.uploadId) fail(400, '上传任务无效');
         if (item!.offset !== item!.size) fail(400, '文件尚未完整上传');
+        if (item!.diagnostic) {
+          ws!.activeUpload = null;
+          const checksum = item!.hash.digest('hex');
+          // SHA-256 of the fixed 1 MiB zero-filled fixture.
+          if (checksum !== '30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58') {
+            item!.diagnostic('invalid');
+            fail(400, '诊断数据校验失败');
+          }
+          item!.diagnostic('verified');
+          return { ok: true, verified: true };
+        }
         if (item!.avatar) {
           try {
             const checksum = item!.hash.digest('hex');
@@ -2253,31 +2317,35 @@ export async function createApp(options: AppOptions = {}) {
     }
     return codex.call(u, method, params);
   }
+  const diagnostics = connectionDiagnostics(app, (uid) => clients.get(uid)?.size || 0);
   server.on('upgrade', (req, socket, head) => {
     let u, url;
     try {
       url = new URL(req.url!, config.publicUrl);
       u = store.auth(req);
     } catch {}
-    if (
-      url?.pathname !== '/ws' ||
-      !u ||
-      req.headers.origin !== new URL(config.publicUrl).origin ||
-      url.searchParams.get('csrf') !== u.csrf
-    ) {
+    const originOk = req.headers.origin === new URL(config.publicUrl).origin;
+    const csrfOk = !!u && url?.searchParams.get('csrf') === u.csrf;
+    const observe =
+      url?.pathname === '/ws'
+        ? diagnostics.upgrade(url.searchParams.get('diagnostic'), u?.session_hash, originOk, csrfOk)
+        : undefined;
+    if (url?.pathname !== '/ws' || !u || !originOk || !csrfOk) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       return;
     }
     wss.handleUpgrade(req, socket, head, (client) => {
-      const ws = client as ClientSocket;
+      const ws = client as WebSocket & ClientSocket;
       ws.user = u!;
       ws.device = skinDevice(req.headers['user-agent']);
       ws.sessionHash = u!.session_hash!;
+      observe?.(ws);
       wss.emit('connection', ws, req);
     });
   });
-  wss.on('connection', (client, req) => {
-    const ws = client as ClientSocket;
+  wss.on('connection', (client) => attach(client as WebSocket & ClientSocket));
+  const closeHttp = httpConnections(app, attach, MB + 4096);
+  function attach(ws: ClientSocket) {
     const u = ws.user;
     let chain = Promise.resolve(),
       queued = 0;
@@ -2327,7 +2395,10 @@ export async function createApp(options: AppOptions = {}) {
             const item = ws.activeUpload;
             if (!item || item.offset + data.length > item.size || data.length > MB)
               fail(400, '上传数据块无效');
-            if (item.avatar) data.copy(item.data, item.offset);
+            if (item.diagnostic) {
+              item.diagnostic('received');
+              if (data.length !== MB) fail(400, '诊断分块长度无效');
+            } else if (item.avatar) data.copy(item.data, item.offset);
             else {
               const { bytesWritten } = await item.handle.write(data, 0, data.length, item.offset);
               if (bytesWritten !== data.length) fail(500, '磁盘写入不完整');
@@ -2336,6 +2407,7 @@ export async function createApp(options: AppOptions = {}) {
             item.offset += data.length;
             item.touched = Date.now();
             send(ws!, { type: 'upload/ack', uploadId: item.id, offset: item.offset });
+            item.diagnostic?.('ack');
           } else {
             let msg;
             try {
@@ -2389,10 +2461,11 @@ export async function createApp(options: AppOptions = {}) {
       ws.terminal?.close();
     });
     ws.on('error', () => {});
-  });
+  }
   const maintenance = setInterval(async () => {
+    diagnostics.prune();
     skins.prune();
-    for (const ws of wss.clients as Set<ClientSocket>) {
+    for (const ws of wss.clients as Set<WebSocket & ClientSocket>) {
       if (!ws.alive) {
         ws.terminate();
         continue;
@@ -2446,6 +2519,9 @@ export async function createApp(options: AppOptions = {}) {
     }),
   );
   app.use(express.static(path.resolve(here, '../dist'), { index: false, maxAge: 0 }));
+  app.get('/diagnostics', (_req, res) =>
+    res.sendFile(path.resolve(here, '../dist/diagnostics.html')),
+  );
   app.get('/{*path}', (req, res) => res.sendFile(path.resolve(here, '../dist/index.html')));
   app.use((e: any, req: any, res: any, next: any) => {
     if (res.headersSent) return res.destroy();
@@ -2470,6 +2546,7 @@ export async function createApp(options: AppOptions = {}) {
     config,
     close: async () => {
       clearInterval(maintenance);
+      closeHttp();
       for (const ws of wss.clients) ws.terminate();
       await turnChanges.close();
       await codex.shutdown();

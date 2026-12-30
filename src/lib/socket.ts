@@ -2,6 +2,7 @@ import type { ConnectionStatus, SessionUser, UploadFile } from '../../shared/con
 import type { AppError } from '../../shared/contracts/errors.ts';
 import type { ProtocolCallback, ProtocolRecord } from '../../shared/contracts/protocol.ts';
 import { fileEntryLimit, fileEntryLimitMessage } from '../../shared/files/file-limits.ts';
+import { HttpSocket } from './http-socket.ts';
 
 export class LiveSocket {
   declare user: SessionUser;
@@ -20,7 +21,8 @@ export class LiveSocket {
   } | null;
   declare stopped: boolean;
   declare attempts: number;
-  declare ws: WebSocket;
+  declare ws: WebSocket | HttpSocket;
+  transport: 'ws' | 'sse' | 'poll' = 'ws';
   declare latencyTimer: ReturnType<typeof setInterval> | undefined;
   declare timer: ReturnType<typeof setTimeout> | undefined;
   declare expired: boolean;
@@ -43,19 +45,47 @@ export class LiveSocket {
     this.attempts = 0;
     this.connect();
   }
-  connect() {
+  connect(transport: LiveSocket['transport'] = 'ws'): void {
+    if (this.stopped || this.expired) return;
     this.onStatus(this.attempts ? 'reconnecting' : 'connecting');
     const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
-    this.ws = new WebSocket(
-      `${protocol}://${location.host}/ws?csrf=${encodeURIComponent(this.user.csrf)}`,
-    );
+    let channel: WebSocket | HttpSocket;
+    try {
+      channel =
+        transport === 'ws'
+          ? new WebSocket(
+              `${protocol}://${location.host}/ws?csrf=${encodeURIComponent(this.user.csrf)}`,
+            )
+          : new HttpSocket(this.user.csrf, transport === 'sse');
+    } catch {
+      if (transport === 'ws') return this.connect('sse');
+      throw new Error('无法建立连接');
+    }
+    this.ws = channel;
+    this.transport = transport;
+    let received = false;
+    const handshake =
+      transport === 'ws'
+        ? setTimeout(() => {
+            if (!this.stopped && this.ws === channel && channel.readyState === 0) {
+              channel.onclose = () => {};
+              channel.close();
+              this.attempts++;
+              this.connect('sse');
+            }
+          }, 8000)
+        : undefined;
     this.ws.onopen = () => {
+      clearTimeout(handshake);
+      if (this.ws !== channel || this.stopped) return;
       this.attempts = 0;
       this.onStatus('connected');
       this.measureLatency();
       this.latencyTimer = setInterval(() => this.measureLatency(), 60000);
     };
-    this.ws.onmessage = (event) => {
+    this.ws.onmessage = (event: { data: string }) => {
+      if (this.ws !== channel || this.stopped) return;
+      received = true;
       const msg = JSON.parse(event.data);
       const failure = typeof msg.error === 'string' ? msg.error : msg.error?.message;
       if (
@@ -91,36 +121,53 @@ export class LiveSocket {
         for (const listener of this.listeners || []) listener(msg);
       }
     };
-    this.ws.onclose = (e) => {
+    this.ws.onclose = (e: { code: number; failure?: Error }) => {
+      clearTimeout(handshake);
+      if (this.ws !== channel) return;
       clearInterval(this.latencyTimer);
       this.onLatency(null);
       for (const p of this.pending.values()) {
         clearTimeout(p.timer);
-        p.reject(new Error('连接已断开，请重试'));
+        p.reject(e.failure ?? new Error('连接已断开，请重试'));
       }
       this.pending.clear();
       if (this.ack) {
         clearTimeout(this.ack.timer);
-        this.ack.reject(new Error('连接已断开'));
+        this.ack.reject(e.failure ?? new Error('连接已断开'));
         this.ack = null;
       }
       if (this.stopped) return;
       this.expired = e.code === 4001;
       this.onStatus(this.expired ? 'expired' : 'disconnected');
-      if (e.code !== 4001)
+      if (this.expired) return;
+      // A rejected POST leaves the sequence uncertain. Reopen the same transport
+      // for subsequent commands without replaying the refused request.
+      if (e.code === 4003 && transport !== 'ws') {
+        this.attempts++;
+        this.timer = setTimeout(() => this.connect(transport), 1000);
+        return;
+      }
+      if (
+        transport === 'sse' ||
+        (transport === 'ws' && !received && e.code !== 1000 && e.code !== 1013)
+      ) {
+        this.attempts++;
+        this.connect(transport === 'ws' ? 'sse' : 'poll');
+      } else
         this.timer = setTimeout(() => this.connect(), Math.min(15000, 1000 * 2 ** this.attempts++));
     };
   }
   retry() {
-    if (this.stopped || this.expired || this.ws.readyState !== WebSocket.CLOSED) return;
+    if (this.stopped || this.expired || this.ws.readyState !== 3) return;
     clearTimeout(this.timer);
     this.connect();
   }
   async ready() {
-    if (this.ws.readyState === WebSocket.OPEN) return;
+    if (this.ws.readyState === 1) return;
     for (let n = 0; n < 120; n++) {
       if (this.stopped) throw new Error('连接已关闭');
-      if (this.ws.readyState === WebSocket.OPEN) return;
+      if (this.expired) throw new Error('登录已过期');
+      if (this.ws.readyState === 1) return;
       await new Promise((r) => setTimeout(r, 250));
     }
     throw new Error('无法连接服务器');
@@ -142,13 +189,13 @@ export class LiveSocket {
     });
   }
   async measureLatency() {
-    if (this.measuring || this.stopped || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.measuring || this.stopped || this.ws.readyState !== 1) return;
     this.measuring = true;
     const ws = this.ws,
       start = performance.now();
     try {
       await this.call('connection/ping', {}, 10000);
-      if (!this.stopped && this.ws === ws && ws.readyState === WebSocket.OPEN)
+      if (!this.stopped && this.ws === ws && ws.readyState === 1)
         this.onLatency(Math.max(1, Math.round(performance.now() - start)));
     } catch {
       if (!this.stopped && this.ws === ws) this.onLatency(Infinity);
@@ -268,7 +315,7 @@ export class LiveSocket {
             offset = ack.offset;
           } catch (caughtError) {
             const e = caughtError as AppError;
-            if (this.ws.readyState === WebSocket.OPEN) throw e;
+            if (e.status === 403 || this.ws.readyState === 1) throw e;
             await this.ready();
             task = await this.call('upload/resume', { uploadId: task.uploadId });
             offset = task.offset;
