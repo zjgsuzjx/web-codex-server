@@ -6,6 +6,7 @@ interface Trace {
   session: string;
   started: number;
   events: { ms: number; stage: string; status: number }[];
+  uploadStarted?: boolean;
 }
 
 // One short-lived, bounded trace per run. Neither request bodies nor identifiers
@@ -56,13 +57,22 @@ export function connectionDiagnostics(app: Express, count: (uid: string) => numb
       trace.session === req.user.session_hash &&
       ['stream', 'open', 'poll', 'send', 'close'].includes(action)
     ) {
-      record(trace, 'http/' + action);
-      res.once('finish', () => record(trace, 'http/' + action + '/finish', res.statusCode));
+      const stage = action === 'send' && req.get('x-live-binary') === '1' ? 'binary' : action;
+      record(trace, 'http/' + stage);
+      res.once('finish', () => record(trace, 'http/' + stage + '/finish', res.statusCode));
     }
     next();
   });
   return {
     prune,
+    beginUpload(id: unknown, session: string) {
+      const trace = typeof id === 'string' ? get(id) : undefined;
+      if (!trace || trace.session !== session || trace.uploadStarted) return;
+      trace.uploadStarted = true;
+      record(trace, 'upload/begin');
+      return (stage: 'received' | 'ack' | 'verified' | 'invalid') =>
+        record(trace, 'upload/' + stage);
+    },
     upgrade(
       id: string | null | undefined,
       session: string | undefined,

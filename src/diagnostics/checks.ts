@@ -18,6 +18,7 @@ export const names = {
   ws: 'WebSocket',
   sse: 'SSE 事件流',
   poll: 'HTTPS 长轮询',
+  upload: '文件上传与完整性校验',
   result: '服务端交叉验证',
 };
 export type Key = keyof typeof names;
@@ -40,12 +41,16 @@ export function probe(
   signal: AbortSignal,
   row: Check,
   update: () => void,
+  upload = false,
 ) {
   return new Promise<void>((resolve) => {
     const started = performance.now(),
       latencies: number[] = [],
       http: EventPoint[] = [];
     const evidence = (row.evidence = { latencies, http } as Record<string, unknown>);
+    const bytes = 1024 * 1024;
+    let uploadId = '';
+    if (upload) Object.assign(evidence, { transport: mode, bytes, stage: 'connect' });
     let channel: WebSocket | HttpSocket,
       finished = false,
       ready = false,
@@ -117,13 +122,15 @@ export function probe(
       evidence.openMs = elapsed(started);
       watch(8000, '等待工作区就绪事件');
     };
-    channel.onclose = (event: { code: number }) => {
+    channel.onclose = (event: { code: number; failure?: Error }) => {
       if (finished) return;
       evidence.closeCode = event.code;
+      if (event.failure && 'denial' in event.failure) evidence.denial = event.failure.denial;
       const failed = http.find((e) => e.status >= 400);
       finish(
         '失败',
-        (failed ? 'HTTP ' + failed.status + ' · ' : '') +
+        (upload ? row.detail + ' · ' : '') +
+          (failed ? 'HTTP ' + failed.status + ' · ' : '') +
           (opened ? '连接中断' : '未建立连接') +
           '（关闭码 ' +
           event.code +
@@ -142,7 +149,50 @@ export function probe(
       if (!ready && msg?.type === 'ready') {
         ready = true;
         evidence.readyMs = elapsed(started);
+        if (upload) {
+          evidence.stage = 'begin';
+          watch(10000, '等待上传初始化');
+          channel.send(
+            JSON.stringify({
+              id: 1,
+              method: 'upload/begin',
+              params: { scope: 'diagnostic', diagnosticId: id, size: bytes },
+            }),
+          );
+          return;
+        }
         ping();
+        return;
+      }
+      if (upload && ready) {
+        if (msg?.type === 'error' || (msg?.id != null && msg.error)) {
+          if (Number.isInteger(msg.error?.status)) evidence.rpcStatus = msg.error.status;
+          return finish('失败', row.detail + '时应用返回错误');
+        }
+        if (evidence.stage === 'begin' && msg?.id === 1) {
+          if (
+            typeof msg.result?.uploadId !== 'string' ||
+            msg.result.chunkSize !== bytes ||
+            msg.result.offset !== 0
+          )
+            return finish('失败', '上传初始化结果异常');
+          uploadId = msg.result.uploadId;
+          evidence.beginMs = elapsed(started);
+          evidence.stage = 'chunk';
+          watch(30000, '等待 1 MiB 分块回执');
+          channel.send(new Uint8Array(bytes));
+        } else if (evidence.stage === 'chunk' && msg?.type === 'upload/ack') {
+          if (msg.uploadId !== uploadId || msg.offset !== bytes)
+            return finish('失败', '上传回执与测试分块不一致');
+          evidence.ackMs = elapsed(started);
+          evidence.stage = 'finish';
+          watch(10000, '等待完整性校验');
+          channel.send(JSON.stringify({ id: 2, method: 'upload/finish', params: { uploadId } }));
+        } else if (evidence.stage === 'finish' && msg?.id === 2) {
+          if (msg.result?.verified !== true) return finish('失败', '未确认测试数据完整性');
+          evidence.stage = 'verified';
+          return finish('通过', names[mode] + ' · 1 MiB 回执与 SHA-256 校验通过');
+        }
         return;
       }
       if (!waiting || msg?.id !== waiting) return;
@@ -180,6 +230,32 @@ export function conclusions(rows: Checks, events: EventPoint[]) {
   const failed = (k: Key) => rows[k].state === '失败';
   const usable = (k: Key) => ['通过', '注意'].includes(rows[k].state);
   const seen = (stage: string) => events.some((e) => e.stage === stage);
+  if (failed('upload')) {
+    const e = rows.upload.evidence;
+    const status = (e.http as EventPoint[] | undefined)?.find(
+      (point) => point.status >= 400,
+    )?.status;
+    const denial = e.denial as { kind?: string } | undefined;
+    if (status === 403 && denial?.kind === 'csrf') out.push('应用拒绝了安全令牌，请刷新登录状态。');
+    else if (status === 403 && denial?.kind === 'origin')
+      out.push('应用拒绝了请求来源，请核对站点地址和 PUBLIC_URL。');
+    else if (status === 413) out.push('请求体过大，请核对网关与应用的上传大小限制。');
+    else if (seen('upload/invalid'))
+      out.push('应用收到的数据与固定测试内容不一致，完整性校验失败。');
+    else if (seen('upload/verified'))
+      out.push('应用已完成校验，但浏览器没有确认结果，请核对返回链路。');
+    else if (seen('upload/ack') && e.stage === 'chunk')
+      out.push('应用已处理分块并生成回执，浏览器未确认收到。');
+    else if (seen('upload/begin') && e.stage === 'chunk' && !seen('upload/received'))
+      out.push(
+        seen('http/binary')
+          ? '应用接到分块请求，但未完成分块读取或校验。'
+          : '上传已初始化，但应用没有对应分块记录。请按时间和请求编号核对网关日志，无法仅据此判定拦截方。',
+      );
+    else out.push('上传未完成，展开上传项查看失败阶段、状态和时序。');
+  }
+  if (rows.upload.state === '通过')
+    out.push('合成分块传输正常。此测试不涉及实际文件内容、项目权限、磁盘空间或解压。');
   if (rows.browser.evidence.online === false) out.push('浏览器报告离线。请先确认设备网络状态。');
   if (failed('health'))
     out.push('健康接口未通过。检查其 HTTP 状态、返回格式和耗时，无法仅凭此项判定服务器宕机。');

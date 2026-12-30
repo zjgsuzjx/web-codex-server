@@ -20,7 +20,7 @@
       <section class="intro">
         <div>
           <h1>连接诊断</h1>
-          <p>检查当前浏览器到工作区的通信。无需启动模型或发送聊天消息。</p>
+          <p>登录后会发送一次 1 MiB 的全零测试数据，核对上传与回执。不会读取本机文件或写入项目。</p>
         </div>
         <button id="start" disabled>开始检测</button>
       </section>
@@ -39,7 +39,7 @@
               <h2>检测项目</h2>
               <b id="count"></b>
             </div>
-            <progress max="8" value="0" aria-label="检测进度"></progress>
+            <progress max="10" value="0" aria-label="检测进度"></progress>
             <div id="checks"></div>
           </section>
           <aside>
@@ -59,7 +59,8 @@
             <section class="panel export">
               <h2>诊断报告</h2>
               <p>
-                仅含本站地址、浏览器类别、检测时间、版本、响应状态、节点请求编号和耗时。不含账号、Cookie、令牌或工作区内容。
+                包含站点、浏览器类别、时间、版本、响应状态、节点请求编号和耗时，以及本浏览器近 30
+                分钟最后一次通信发送被拒绝（403）的类型。无文件名、文件内容、Cookie 或令牌。
               </p>
               <div class="buttons">
                 <button id="copy" disabled>复制报告</button

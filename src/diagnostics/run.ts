@@ -1,3 +1,4 @@
+import { recentDenial } from '../lib/send-denial.ts';
 import {
   blank,
   conclusions,
@@ -30,6 +31,7 @@ export function report(extended: boolean) {
     site: location.origin,
     extended,
     navigation: timing(),
+    recentSendDenial: recentDenial(),
     checks: blank(),
     serverEvents: [] as EventPoint[],
     findings: [] as string[],
@@ -238,6 +240,14 @@ export async function run(data: Report, signal: AbortSignal, update: () => void)
       await step(mode, (row) =>
         csrf ? probe(mode, csrf, id, data.extended, signal, row, update) : skip(row),
       );
+    await step('upload', (row) => {
+      if (!csrf || !id) return skip(row, '需要有效会话和服务端诊断记录');
+      const mode = (['ws', 'sse', 'poll'] as const).find((k) =>
+        ['通过', '注意'].includes(rows[k].state),
+      );
+      if (!mode) return skip(row, '没有可用的双向通道');
+      return probe(mode, csrf, id, false, signal, row, update, true);
+    });
     await step('result', async (row) => {
       if (!id) return skip(row, '未获得服务端记录编号');
       const v = await json('diagnostics/result', row, signal, csrf, id);
@@ -245,7 +255,7 @@ export async function run(data: Report, signal: AbortSignal, update: () => void)
       for (const e of v.events.slice(0, 100)) {
         if (
           typeof e?.stage === 'string' &&
-          /^(ws\/(session|csrf|origin|plain-http|received|upgraded|message|closed)|http\/(stream|open|send|poll|close)(\/finish)?)$/.test(
+          /^(ws\/(session|csrf|origin|plain-http|received|upgraded|message|closed)|http\/(stream|open|send|binary|poll|close)(\/finish)?|upload\/(begin|received|ack|verified|invalid))$/.test(
             e.stage,
           ) &&
           Number.isSafeInteger(e.ms) &&
@@ -261,6 +271,21 @@ export async function run(data: Report, signal: AbortSignal, update: () => void)
     data.stopped = signal.aborted;
     data.completed = new Date().toISOString();
     data.findings = conclusions(rows, data.serverEvents);
+    const denial = data.recentSendDenial;
+    if (denial) {
+      const reason =
+        denial.kind === 'csrf'
+          ? '应用报告令牌失效，请刷新登录状态。'
+          : denial.kind === 'origin'
+            ? '应用报告请求来源无效，请核对站点配置。'
+            : '未收到应用鉴权标记，需结合网关日志核对来源。';
+      data.findings.unshift(
+        '本浏览器近 30 分钟有' +
+          (denial.binary ? '文件分块' : '普通通信请求') +
+          '收到 HTTP 403。' +
+          reason,
+      );
+    }
     if (data.stopped) data.findings.unshift('检测已停止，以下为部分结果。');
     if (data.observations.some((e) => e.stage === 'securitypolicyviolation'))
       data.findings.push('检测期间浏览器报告内容安全策略违规，请结合控制台核对被阻止的资源。');

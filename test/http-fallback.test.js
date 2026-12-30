@@ -5,6 +5,44 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server/app.ts';
 import { LiveSocket } from '../src/lib/socket.ts';
+import { blank, probe, conclusions } from '../src/diagnostics/checks.ts';
+import { recentDenial, sendDenial } from '../src/lib/send-denial.ts';
+
+test('send denial records only short-lived allowlisted fields', (t) => {
+  let value;
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: () => value,
+      setItem: (_, text) => (value = text),
+      removeItem: () => (value = null),
+    },
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+  const error = sendDenial(
+    new Headers({
+      'content-type': 'text/html',
+      'cf-ray': '0123456789abcdef-NRT',
+      'set-cookie': 'private',
+    }),
+    true,
+  );
+  assert.equal(error.status, 403);
+  assert.equal(recentDenial().kind, 'html');
+  assert.equal(recentDenial().binary, true);
+  assert.equal(recentDenial().cfRay, '0123456789abcdef-NRT');
+  assert.ok(!value.includes('private'));
+  value = JSON.stringify({ ...JSON.parse(value), secret: 'hidden', ray: 'unexpected' });
+  assert.equal(recentDenial().cfRay, null);
+  assert.ok(!('secret' in recentDenial()));
+  value = JSON.stringify({ ...JSON.parse(value), time: Date.now() - 31 * 60000 });
+  assert.equal(recentDenial(), undefined);
+  assert.equal(value, null);
+});
 
 function browser(t, fetch, WebSocket) {
   const saved = {
@@ -118,13 +156,27 @@ for (const mode of ['sse', 'poll'])
     const other = await login('login');
     const events = [],
       states = [];
-    let root;
+    let root,
+      deny = false,
+      attempts = 0;
     browser(
       t,
       (url, options) => {
+        if (deny && options.headers['x-live-binary'] === '1') {
+          attempts++;
+          return Promise.resolve(
+            new Response('blocked', {
+              status: 403,
+              headers: { 'content-type': mode === 'sse' ? 'text/html' : 'application/json' },
+            }),
+          );
+        }
         if (mode === 'poll' && url.endsWith('/stream'))
           return Promise.resolve(new Response(null, { status: 502 }));
-        if (url.endsWith('/stream') || url.endsWith('/open'))
+        if (
+          !options.headers['x-diagnostic-id'] &&
+          (url.endsWith('/stream') || url.endsWith('/open'))
+        )
           root = base + url.slice(0, url.lastIndexOf('/'));
         return request(base + url, {
           ...options,
@@ -156,6 +208,65 @@ for (const mode of ['sse', 'poll'])
     await wait(() => events.some((e) => e.type === 'ready'));
     assert.equal(client.transport, mode);
     assert.equal(events[0].type, 'site/notifications');
+    const startTrace = async () =>
+      (await (await request(base + '/api/diagnostics/start', { method: 'POST', headers })).json())
+        .id;
+    const traceEvents = async (id) =>
+      (
+        await (
+          await request(base + '/api/diagnostics/result', {
+            method: 'POST',
+            headers: { ...headers, 'x-diagnostic-id': id },
+          })
+        ).json()
+      ).events;
+    async function uploadCheck(blocked) {
+      const id = await startTrace(),
+        rows = blank();
+      deny = blocked;
+      await probe(
+        mode,
+        user.csrf,
+        id,
+        false,
+        new AbortController().signal,
+        rows.upload,
+        () => {},
+        true,
+      );
+      const history = await traceEvents(id);
+      assert.equal(rows.upload.state, blocked ? '失败' : '通过');
+      assert.equal(rows.upload.evidence.transport, mode);
+      assert.deepEqual(
+        history.filter((e) => e.stage.startsWith('upload/')).map((e) => e.stage),
+        blocked
+          ? ['upload/begin']
+          : ['upload/begin', 'upload/received', 'upload/ack', 'upload/verified'],
+      );
+      if (blocked) {
+        assert.equal(attempts, 1);
+        assert.equal(rows.upload.evidence.stage, 'chunk');
+        assert.equal(rows.upload.evidence.denial.kind, mode === 'sse' ? 'html' : 'json');
+        assert.match(conclusions(rows, history).join(''), /没有对应分块/);
+        assert.ok(!JSON.stringify(rows).includes(id));
+      } else assert.ok(history.some((e) => e.stage === 'http/binary/finish' && e.status === 204));
+      attempts = 0;
+      deny = false;
+    }
+    await uploadCheck(false);
+    await uploadCheck(true);
+    const diagnosticId = await startTrace();
+    const begin = (id) =>
+      client.call('upload/begin', { scope: 'diagnostic', diagnosticId: id, size: 1048576 });
+    await assert.rejects(begin('invalid'), (e) => e.status === 403);
+    const task = await begin(diagnosticId);
+    await client.chunk(new Uint8Array(1048576).fill(1));
+    await assert.rejects(
+      client.call('upload/finish', { uploadId: task.uploadId }),
+      (e) => e.status === 400,
+    );
+    await assert.rejects(begin(diagnosticId), (e) => e.status === 403);
+    assert.ok((await traceEvents(diagnosticId)).some((e) => e.stage === 'upload/invalid'));
     assert.equal(
       (await request(root + '/close', { method: 'POST', headers: other.headers })).status,
       410,
@@ -199,11 +310,22 @@ for (const mode of ['sse', 'poll'])
     );
     await client.call('terminal/stop');
     assert.ok(events.some((e) => e.type === 'terminal/closed'));
+    deny = true;
+    await assert.rejects(
+      client.upload({ scope: 'avatar' }, [new File(['abc'], 'sample.png')], () => {}),
+      (e) => e.status === 403 && /文件分块/.test(e.message),
+    );
+    assert.equal(attempts, 1);
+    assert.ok(!states.includes('expired'));
+    assert.deepEqual(await client.call('connection/ping'), { ok: true });
+    deny = false;
     if (mode === 'sse') {
       const oldRoot = root;
+      const previous = events.filter((e) => e.type === 'ready').length;
       assert.equal((await request(oldRoot + '/close', { method: 'POST', headers })).status, 204);
       await wait(
-        () => client.transport === 'poll' && events.filter((e) => e.type === 'ready').length === 2,
+        () =>
+          client.transport === 'poll' && events.filter((e) => e.type === 'ready').length > previous,
       );
       assert.notEqual(root, oldRoot);
       assert.equal((await request(oldRoot + '/close', { method: 'POST', headers })).status, 204);

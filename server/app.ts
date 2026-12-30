@@ -599,7 +599,8 @@ export async function createApp(options: AppOptions = {}) {
       'Content-Security-Policy':
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
     });
-    if (!allowedOrigin(req)) return res.status(403).json({ error: '请求来源无效' });
+    if (!allowedOrigin(req))
+      return res.set('X-Workspace-Denial', 'origin').status(403).json({ error: '请求来源无效' });
     next();
   });
   app.use(express.json({ limit: '3mb' }));
@@ -748,7 +749,10 @@ export async function createApp(options: AppOptions = {}) {
     if (config.changingUsers.has(req.user.id))
       return res.status(409).json({ error: '账号权限正在更新，请重新登录' });
     if (!['GET', 'HEAD'].includes(req.method) && req.headers['x-csrf-token'] !== req.user.csrf)
-      return res.status(403).json({ error: '安全令牌失效，请刷新页面' });
+      return res
+        .set('X-Workspace-Denial', 'csrf')
+        .status(403)
+        .json({ error: '安全令牌失效，请刷新页面' });
     next();
   });
   const notifications = workspaceRoutes(app, store, (uid) => {
@@ -1674,6 +1678,15 @@ export async function createApp(options: AppOptions = {}) {
 
   async function uploadBegin(ws: ClientSocket, u: StoredUser, params: ProtocolRecord) {
     if (ws.activeUpload) fail(409, '请先完成当前文件');
+    if (params.scope === 'diagnostic') {
+      if (params.size !== MB) fail(400, '诊断数据长度无效');
+      const diagnostic = diagnostics.beginUpload(params.diagnosticId, ws.sessionHash);
+      if (!diagnostic) fail(403, '诊断已失效或已执行');
+      // Connection-local only. Never register a resumable upload or touch user files.
+      const id = randomUUID();
+      ws.activeUpload = { id, size: MB, offset: 0, hash: createHash('sha256'), diagnostic };
+      return { uploadId: id, offset: 0, chunkSize: MB };
+    }
     if (params.scope === 'avatar') {
       if (!Number.isSafeInteger(params.size) || params.size <= 0 || params.size > AVATAR_MAX_BYTES)
         fail(413, '裁剪后的头像大小上限为 256 KB');
@@ -1861,6 +1874,8 @@ export async function createApp(options: AppOptions = {}) {
       };
     }
     if (method === 'upload/cancel') {
+      if (ws?.activeUpload?.diagnostic && ws.activeUpload.id === params.uploadId)
+        ws.activeUpload = null;
       const item = uploads.get(params.uploadId);
       if (item?.uid === u.id) await removeUpload(item);
       return { ok: true };
@@ -1870,6 +1885,17 @@ export async function createApp(options: AppOptions = {}) {
         const item = ws!.activeUpload;
         if (!item || item.id !== params.uploadId) fail(400, '上传任务无效');
         if (item!.offset !== item!.size) fail(400, '文件尚未完整上传');
+        if (item!.diagnostic) {
+          ws!.activeUpload = null;
+          const checksum = item!.hash.digest('hex');
+          // SHA-256 of the fixed 1 MiB zero-filled fixture.
+          if (checksum !== '30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58') {
+            item!.diagnostic('invalid');
+            fail(400, '诊断数据校验失败');
+          }
+          item!.diagnostic('verified');
+          return { ok: true, verified: true };
+        }
         if (item!.avatar) {
           try {
             const checksum = item!.hash.digest('hex');
@@ -2333,7 +2359,10 @@ export async function createApp(options: AppOptions = {}) {
             const item = ws.activeUpload;
             if (!item || item.offset + data.length > item.size || data.length > MB)
               fail(400, '上传数据块无效');
-            if (item.avatar) data.copy(item.data, item.offset);
+            if (item.diagnostic) {
+              item.diagnostic('received');
+              if (data.length !== MB) fail(400, '诊断分块长度无效');
+            } else if (item.avatar) data.copy(item.data, item.offset);
             else {
               const { bytesWritten } = await item.handle.write(data, 0, data.length, item.offset);
               if (bytesWritten !== data.length) fail(500, '磁盘写入不完整');
@@ -2342,6 +2371,7 @@ export async function createApp(options: AppOptions = {}) {
             item.offset += data.length;
             item.touched = Date.now();
             send(ws!, { type: 'upload/ack', uploadId: item.id, offset: item.offset });
+            item.diagnostic?.('ack');
           } else {
             let msg;
             try {

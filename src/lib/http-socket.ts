@@ -1,10 +1,12 @@
+import { sendDenial } from './send-denial.ts';
+
 // Same message boundaries as WebSocket. Reads and writes have independent
 // lifetimes so a long-running RPC never blocks e.g. an interrupt request.
 export class HttpSocket {
   readyState = 0;
   onopen?: () => void;
   onmessage?: (event: { data: string }) => void;
-  onclose?: (event: { code: number }) => void;
+  onclose?: (event: { code: number; failure?: Error }) => void;
   private url =
     '/api/live/' +
     Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
@@ -46,12 +48,17 @@ export class HttpSocket {
     });
     this.observe?.(action, response.status, Math.round(performance.now() - start));
     if (!response.ok) {
-      if (
+      const expired =
         response.status === 401 ||
-        (response.status === 403 &&
-          response.headers.get('content-type')?.includes('application/json'))
-      )
-        this.close(4001);
+        (response.status === 403 && response.headers.get('x-workspace-denial') === 'csrf');
+      if (response.status === 403 && action === 'send') {
+        const failure = sendDenial(
+          response.headers,
+          headers?.['x-live-binary'] === '1',
+          !this.observe,
+        );
+        this.close(expired ? 4001 : 4003, failure);
+      } else if (expired) this.close(4001);
       throw Error('连接失败');
     }
     return response;
@@ -125,7 +132,7 @@ export class HttpSocket {
       })
       .catch(() => this.close(1006));
   }
-  close(code = 1000) {
+  close(code = 1000, failure?: Error) {
     if (this.readyState === 3) return;
     this.readyState = 3;
     clearTimeout(this.timer);
@@ -138,6 +145,6 @@ export class HttpSocket {
         redirect: 'error',
         keepalive: true,
       }).catch(() => {});
-    this.onclose?.({ code });
+    this.onclose?.({ code, failure });
   }
 }

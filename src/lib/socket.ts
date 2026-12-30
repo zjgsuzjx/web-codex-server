@@ -121,25 +121,32 @@ export class LiveSocket {
         for (const listener of this.listeners || []) listener(msg);
       }
     };
-    this.ws.onclose = (e: { code: number }) => {
+    this.ws.onclose = (e: { code: number; failure?: Error }) => {
       clearTimeout(handshake);
       if (this.ws !== channel) return;
       clearInterval(this.latencyTimer);
       this.onLatency(null);
       for (const p of this.pending.values()) {
         clearTimeout(p.timer);
-        p.reject(new Error('连接已断开，请重试'));
+        p.reject(e.failure ?? new Error('连接已断开，请重试'));
       }
       this.pending.clear();
       if (this.ack) {
         clearTimeout(this.ack.timer);
-        this.ack.reject(new Error('连接已断开'));
+        this.ack.reject(e.failure ?? new Error('连接已断开'));
         this.ack = null;
       }
       if (this.stopped) return;
       this.expired = e.code === 4001;
       this.onStatus(this.expired ? 'expired' : 'disconnected');
       if (this.expired) return;
+      // A rejected POST leaves the sequence uncertain. Reopen the same transport
+      // for subsequent commands without replaying the refused request.
+      if (e.code === 4003 && transport !== 'ws') {
+        this.attempts++;
+        this.timer = setTimeout(() => this.connect(transport), 1000);
+        return;
+      }
       if (
         transport === 'sse' ||
         (transport === 'ws' && !received && e.code !== 1000 && e.code !== 1013)
@@ -308,7 +315,7 @@ export class LiveSocket {
             offset = ack.offset;
           } catch (caughtError) {
             const e = caughtError as AppError;
-            if (this.ws.readyState === 1) throw e;
+            if (e.status === 403 || this.ws.readyState === 1) throw e;
             await this.ready();
             task = await this.call('upload/resume', { uploadId: task.uploadId });
             offset = task.offset;

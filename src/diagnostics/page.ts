@@ -67,7 +67,9 @@ function render() {
       ? '检测已停止'
       : issues
         ? issues + ' 项需要关注'
-        : '全部检测通过'
+        : data.recentSendDenial
+          ? '近期有请求被拒绝'
+          : '全部检测通过'
     : controller
       ? '正在检测'
       : '等待检测';
