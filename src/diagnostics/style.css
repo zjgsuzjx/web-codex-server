@@ -291,7 +291,8 @@ aside p {
     margin-top: 6px;
   }
   #start {
-    min-width: 0;
+    flex-shrink: 0;
+    min-width: max-content;
     padding: 10px 14px;
   }
   .controls {
