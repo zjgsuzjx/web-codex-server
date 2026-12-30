@@ -64,6 +64,7 @@ import { createCleanup, measure } from './resources/storage.ts';
 import type { AppOptions, ClientSocket, ServerConfig } from './types.ts';
 import { httpConnections } from './http-connections.ts';
 import { connectionDiagnostics } from './connection-diagnostics.ts';
+import { serializeReport } from './diagnostic-reports.ts';
 import { workspaceRoutes } from './workspace/routes.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -603,6 +604,41 @@ export async function createApp(options: AppOptions = {}) {
       return res.set('X-Workspace-Denial', 'origin').status(403).json({ error: '请求来源无效' });
     next();
   });
+  // A failed login is itself a diagnostic result. Accept only write-only,
+  // same-origin submissions without relying on a working login session.
+  app.post(
+    '/api/diagnostics/reports',
+    (req, res, next) => {
+      if (
+        req.headers.origin !== new URL(config.publicUrl).origin ||
+        req.get('X-Diagnostic-Report') !== 'save-confirmed'
+      )
+        return res.sendStatus(403);
+      rate(req, 'diagnostic-report', 60);
+      next();
+    },
+    express.json({ limit: '48kb', inflate: false }),
+    (req, res) => {
+      const payload = serializeReport(req.body, new URL(config.publicUrl).origin);
+      if (!payload) return res.sendStatus(400);
+      const hash = req.body.hash;
+      const prior = store.get('SELECT report FROM diagnostic_reports WHERE hash=?', hash);
+      if (prior) {
+        if (prior.report !== payload) return res.sendStatus(409);
+        return res.json({ hash, saved: true });
+      }
+      store.run(
+        'INSERT INTO diagnostic_reports(hash,created,report) VALUES(?,?,?)',
+        hash,
+        Date.now(),
+        payload,
+      );
+      store.run(
+        'DELETE FROM diagnostic_reports WHERE rowid IN (SELECT rowid FROM diagnostic_reports ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 500)',
+      );
+      res.status(201).json({ hash, saved: true });
+    },
+  );
   app.use(express.json({ limit: '3mb' }));
   app.get('/api/health', (req, res) => {
     const busy =

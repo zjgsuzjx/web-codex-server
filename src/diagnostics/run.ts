@@ -24,8 +24,9 @@ function timing() {
     navigation: n.type,
   };
 }
-export function report(extended: boolean) {
+export function report(extended: boolean, hash = '') {
   return {
+    hash,
     format: 'starvalley-connection-v1',
     started: new Date().toISOString(),
     site: location.origin,
